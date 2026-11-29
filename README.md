@@ -21,6 +21,13 @@
 
 This Rust package is part of the Potoo IDE ecosystem and is separate from the desktop interface. Compatibility with the IDE has not been implemented or verified.
 
+## Original language references
+
+- [Official Kalimat site](https://kalimat-lang.com/)
+- [Official Kalimat FAQ](https://kalimat-lang.com/faq.html), which describes C FFI among the language capabilities
+- [Official getting-started guide](https://kalimat-lang.com/getting-started.html), which describes the grammar PDFs included with the distribution.
+- [Creator's March 2013 article](https://iamsamy.blogspot.com/2013/03/kalimat-educational-programming.html), a historical source for additional features whose current status is not established by the bundled PDFs.
+
 ## Reference baseline
 
 The implementation targets the Arabic syntax and runtime features shown in the official distribution's bundled reference and examples guide PDFs. Those documents are legacy references: the deck shows dates from 2010–2011 and does not define every detail of the current distribution. Where the references are silent, this crate avoids claiming compatibility.
@@ -37,17 +44,44 @@ The PDFs explicitly say that `do/while`, `break`, and `continue` are unavailable
 
 This project remains under evaluation. Compatibility with the current Arabic distribution has not been established.
 
-## Library use
-
-Call `parse(source)`, then run the resulting `Program` with `Interpreter::new(host).run(&program)`. `Host` supplies random values and routes graphics, sprites, GUI calls, event registration, channels, file operations, and asynchronous launch. Its default input and output methods use the terminal.
-
-## Command line
+## Source example
 
 Save a minimal program in `example.kalimat`:
 
 ```text
 اطبع 42...
 ```
+
+## Development
+
+Use Rust 1.93 or later for local development. Run these commands from the repository root:
+
+```sh
+cargo fmt --all -- --check
+cargo check --locked
+cargo test --locked --all-targets
+```
+
+## License
+
+This project is licensed under [GPL-3.0-or-later](LICENSE).
+
+## Support
+
+If this project is useful to you, you can support its continued development:
+
+<p align="left">
+  <a href="https://github.com/sponsors/diegopn"><img alt="Become a sponsor" src="https://img.shields.io/badge/Become_a_sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
+</p>
+
+## Project policies
+
+- [Code of conduct](CODE_OF_CONDUCT.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [GPL-3.0-or-later license](LICENSE)
+
+## Standalone command-line runner
 
 Run it from this repository or after installing the command:
 
@@ -58,18 +92,7 @@ potoo-kalimat example.kalimat
 
 The runner reads the UTF-8 source file path from its command-line argument and resolves unit files beside the source file. It provides terminal input/output, random values, and delays. Graphical, file, event, and concurrent host operations need an application-specific host.
 
-### Build and install from source
-
-Install Rust 1.93 or later, then build and install the CLI from this repository:
-
-```sh
-cargo build --release --locked --bin potoo-kalimat
-cargo install --path . --locked --bin potoo-kalimat
-```
-
-Cargo installs the command in its configured binary directory, usually `~/.cargo/bin`. Ensure that directory is on `PATH`, then run `potoo-kalimat example.kalimat`.
-
-### Install a prebuilt release
+## Install a prebuilt runner
 
 After a release is published, download `SHA256SUMS` and the archive for your platform from the [GitHub Releases page](https://github.com/diegopn/potoo-kalimat-interpreter/releases). The archive names are:
 
@@ -119,24 +142,17 @@ $env:Path = "$installDir;$env:Path"
 
 The Windows commands add the user-writable install directory to your user `PATH`; open a new terminal to use the command in future sessions.
 
-## References
+## Install from source
 
-- [Official Kalimat site](https://kalimat-lang.com/)
-- [Official Kalimat FAQ](https://kalimat-lang.com/faq.html), which describes C FFI among the language capabilities
-- [Official getting-started guide](https://kalimat-lang.com/getting-started.html), which describes the grammar PDFs included with the distribution.
-- [Creator's March 2013 article](https://iamsamy.blogspot.com/2013/03/kalimat-educational-programming.html), a historical source for additional features whose current status is not established by the bundled PDFs.
+Install Rust 1.93 or later, then build and install the CLI from this repository:
 
-## Support
+```sh
+cargo build --release --locked --bin potoo-kalimat
+cargo install --path . --locked --bin potoo-kalimat
+```
 
-If this project is useful to you, you can support its continued development:
+Cargo installs the command in its configured binary directory, usually `~/.cargo/bin`. Ensure that directory is on `PATH`, then run `potoo-kalimat example.kalimat`.
 
-<p align="left">
-  <a href="https://github.com/sponsors/diegopn"><img alt="Become a sponsor" src="https://img.shields.io/badge/Become_a_sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
-</p>
+## Use as a Rust library
 
-## Project policies
-
-- [Code of conduct](CODE_OF_CONDUCT.md)
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [GPL-3.0-or-later license](LICENSE)
+Call `parse(source)`, then run the resulting `Program` with `Interpreter::new(host).run(&program)`. `Host` supplies random values and routes graphics, sprites, GUI calls, event registration, channels, file operations, and asynchronous launch. Its default input and output methods use the terminal.

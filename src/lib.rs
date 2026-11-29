@@ -1606,18 +1606,10 @@ impl<H: Host> Interpreter<H> {
                 let source = text(0)?;
                 let count = usize::try_from(require_integer(argument(1)?.clone(), span)?)
                     .map_err(|_| runtime_error_at(&span, "string length cannot be negative"))?;
-                let chars: Vec<char> = source.chars().collect();
                 let value = if canonical == "first" {
-                    chars.iter().take(count).collect::<String>()
+                    take_first_characters(source, count)
                 } else {
-                    chars
-                        .iter()
-                        .rev()
-                        .take(count)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect()
+                    take_last_characters(source, count)
                 };
                 Some(Value::String(value))
             }
@@ -2143,4 +2135,36 @@ fn runtime_error(message: impl Into<String>) -> RuntimeError {
 }
 fn runtime_error_at(span: &Span, message: impl Into<String>) -> RuntimeError {
     runtime_error(format!("{}:{}: {}", span.line, span.column, message.into()))
+}
+
+fn take_first_characters(source: &str, count: usize) -> String {
+    source.chars().take(count).collect()
+}
+
+fn take_last_characters(source: &str, count: usize) -> String {
+    let start = source
+        .char_indices()
+        .rev()
+        .take(count)
+        .last()
+        .map(|(index, _)| index)
+        .unwrap_or(source.len());
+    source[start..].to_owned()
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::{take_first_characters, take_last_characters};
+
+    #[test]
+    fn first_and_last_preserve_unicode_character_counts_and_limits() {
+        let text = "açã🙂";
+
+        assert_eq!(take_first_characters(text, 2), "aç");
+        assert_eq!(take_first_characters(text, 0), "");
+        assert_eq!(take_first_characters(text, 10), text);
+        assert_eq!(take_last_characters(text, 2), "ã🙂");
+        assert_eq!(take_last_characters(text, 0), "");
+        assert_eq!(take_last_characters(text, 10), text);
+    }
 }
