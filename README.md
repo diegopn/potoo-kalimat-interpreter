@@ -19,6 +19,17 @@
   <img alt="CLI" src="https://img.shields.io/badge/CLI-6A4C93?style=for-the-badge">
 </p>
 
+Run programs against Kalimat’s documented Arabic language baseline without its original IDE.
+
+**Key features**
+
+- Use dynamic values, arrays, dictionaries, procedures, and functions.
+- Write branches, loops, labels, recursive calls, and delegated tail calls.
+- Use classes, methods, events, cooperative processes, and CSP channels.
+- Connect drawing, sprites, files, GUI, and event delivery through the host API.
+- Keep the documented legacy baseline explicit; native C FFI is not implemented.
+
+
 This Rust package is part of the Potoo IDE ecosystem and is separate from the desktop interface. Compatibility with the IDE has not been implemented or verified.
 
 ## Original language references
