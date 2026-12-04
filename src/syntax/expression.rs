@@ -40,77 +40,89 @@ fn parse_expression(line: usize, source: &str) -> Result<Expr, Vec<Diagnostic>> 
 
 fn tokenize(line: usize, source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
     let mut tokens = Vec::new();
-    let chars: Vec<(usize, char)> = source.char_indices().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let (byte, ch) = chars[i];
+    let mut at = 0;
+    let mut column = 1;
+    while at < source.len() {
+        let ch = source[at..]
+            .chars()
+            .next()
+            .expect("byte offset must point to a character boundary");
+        let token_column = column;
         if ch.is_whitespace() {
-            i += 1;
+            at += ch.len_utf8();
+            column += 1;
             continue;
         }
-        let column = source[..byte].chars().count() + 1;
         let kind = match ch {
-            '(' => {
-                i += 1;
-                TokenKind::LeftParen
-            }
-            ')' => {
-                i += 1;
-                TokenKind::RightParen
-            }
-            '[' => {
-                i += 1;
-                TokenKind::LeftBracket
-            }
-            ']' => {
-                i += 1;
-                TokenKind::RightBracket
-            }
-            '{' => {
-                i += 1;
-                TokenKind::LeftBrace
-            }
-            '}' => {
-                i += 1;
-                TokenKind::RightBrace
-            }
-            ',' | '،' => {
-                i += 1;
-                TokenKind::Comma
-            }
-            ':' => {
-                i += 1;
-                TokenKind::Colon
-            }
+            '(' => Some(TokenKind::LeftParen),
+            ')' => Some(TokenKind::RightParen),
+            '[' => Some(TokenKind::LeftBracket),
+            ']' => Some(TokenKind::RightBracket),
+            '{' => Some(TokenKind::LeftBrace),
+            '}' => Some(TokenKind::RightBrace),
+            ',' | '،' => Some(TokenKind::Comma),
+            ':' => Some(TokenKind::Colon),
             '"' | '\'' => {
                 let quote = ch;
-                i += 1;
-                let mut value = String::new();
+                at += ch.len_utf8();
+                column += 1;
+                let content_start = at;
+                let mut segment_start = at;
+                let mut value: Option<String> = None;
                 let mut closed = false;
-                while i < chars.len() {
-                    let current = chars[i].1;
-                    i += 1;
+                while at < source.len() {
+                    let current = source[at..]
+                        .chars()
+                        .next()
+                        .expect("byte offset must point to a character boundary");
                     if current == quote {
+                        at += current.len_utf8();
+                        column += 1;
                         closed = true;
                         break;
                     }
-                    if current == '\\' && i < chars.len() {
-                        let escaped = chars[i].1;
-                        i += 1;
-                        value.push(match escaped {
+                    if current == '\\' {
+                        value
+                            .get_or_insert_with(String::new)
+                            .push_str(&source[segment_start..at]);
+                        at += current.len_utf8();
+                        column += 1;
+                        let Some(escaped) = source[at..].chars().next() else {
+                            value
+                                .as_mut()
+                                .expect("escape initializes the string")
+                                .push('\\');
+                            segment_start = at;
+                            break;
+                        };
+                        value
+                            .as_mut()
+                            .expect("escape initializes the string")
+                            .push(match escaped {
                             'n' => '\n',
                             'r' => '\r',
                             't' => '\t',
                             other => other,
                         });
+                        at += escaped.len_utf8();
+                        column += 1;
+                        segment_start = at;
                     } else {
-                        value.push(current);
+                        at += current.len_utf8();
+                        column += 1;
                     }
                 }
                 if !closed {
-                    return Err(vec![diagnostic(line, column, "unterminated string")]);
+                    return Err(vec![diagnostic(line, token_column, "unterminated string")]);
                 }
-                TokenKind::String(value)
+                let value = match value {
+                    Some(mut value) => {
+                        value.push_str(&source[segment_start..at - quote.len_utf8()]);
+                        value
+                    }
+                    None => source[content_start..at - quote.len_utf8()].to_owned(),
+                };
+                Some(TokenKind::String(value))
             }
             '+' | '-' | '−' | '*' | '/' | '×' | '÷' | '=' | '<' | '>' | '!' => {
                 let mut op = if ch == '−' {
@@ -118,60 +130,119 @@ fn tokenize(line: usize, source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
                 } else {
                     ch.to_string()
                 };
-                i += 1;
-                if i < chars.len()
-                    && ((ch == '<' && matches!(chars[i].1, '>' | '='))
-                        || (ch == '>' && chars[i].1 == '=')
-                        || (ch == '!' && chars[i].1 == '=')
-                        || (ch == '=' && chars[i].1 == '>'))
+                at += ch.len_utf8();
+                column += 1;
+                let next = source[at..].chars().next();
+                if next.is_some_and(|next| {
+                    (ch == '<' && matches!(next, '>' | '='))
+                        || (ch == '>' && next == '=')
+                        || (ch == '!' && next == '=')
+                        || (ch == '=' && next == '>')
+                })
                 {
-                    op.push(chars[i].1);
-                    i += 1;
+                    let next = next.expect("paired operator has a following character");
+                    op.push(next);
+                    at += next.len_utf8();
+                    column += 1;
                 }
-                TokenKind::Operator(op)
+                Some(TokenKind::Operator(op))
             }
             c if c.is_ascii_digit() => {
-                let start = i;
-                i += 1;
-                while i < chars.len()
-                    && (chars[i].1.is_ascii_digit()
-                        || (chars[i].1 == '.'
-                            && i + 1 < chars.len()
-                            && chars[i + 1].1.is_ascii_digit()))
-                {
-                    i += 1;
-                }
-                let raw: String = chars[start..i].iter().map(|(_, c)| c).collect();
-                let value = raw
-                    .parse::<f64>()
-                    .map_err(|_| vec![diagnostic(line, column, "invalid number")])?;
-                TokenKind::Number(value)
-            }
-            c if c.is_alphanumeric() || c == '_' || c == '$' => {
-                let start = i;
-                i += 1;
-                while i < chars.len() {
-                    let next = chars[i].1;
-                    if next.is_alphanumeric() || next == '_' || next == '.' {
-                        i += 1;
+                let start = at;
+                while at < source.len() {
+                    let byte = source.as_bytes()[at];
+                    if byte.is_ascii_digit()
+                        || (byte == b'.'
+                            && source
+                                .as_bytes()
+                                .get(at + 1)
+                                .is_some_and(u8::is_ascii_digit))
+                    {
+                        at += 1;
+                        column += 1;
                     } else {
                         break;
                     }
                 }
-                let word: String = chars[start..i].iter().map(|(_, c)| c).collect();
-                TokenKind::Identifier(word)
+                let value = source[start..at]
+                    .parse::<f64>()
+                    .map_err(|_| vec![diagnostic(line, token_column, "invalid number")])?;
+                Some(TokenKind::Number(value))
+            }
+            c if c.is_alphanumeric() || c == '_' || c == '$' => {
+                let start = at;
+                while at < source.len() {
+                    let next = source[at..]
+                        .chars()
+                        .next()
+                        .expect("byte offset must point to a character boundary");
+                    if next.is_alphanumeric() || next == '_' || next == '.' {
+                        at += next.len_utf8();
+                        column += 1;
+                    } else {
+                        break;
+                    }
+                }
+                Some(TokenKind::Identifier(source[start..at].to_owned()))
             }
             _ => {
                 return Err(vec![diagnostic(
                     line,
-                    column,
+                    token_column,
                     format!("unsupported character `{ch}`"),
                 )]);
             }
         };
-        tokens.push(Token { kind, column });
+        if let Some(kind) = kind {
+            if matches!(
+                &kind,
+                TokenKind::LeftParen
+                    | TokenKind::RightParen
+                    | TokenKind::LeftBracket
+                    | TokenKind::RightBracket
+                    | TokenKind::LeftBrace
+                    | TokenKind::RightBrace
+                    | TokenKind::Comma
+                    | TokenKind::Colon
+            ) {
+                at += ch.len_utf8();
+                column += 1;
+            }
+            tokens.push(Token {
+                kind,
+                column: token_column,
+            });
+        }
     }
     Ok(tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TokenKind, tokenize};
+
+    #[test]
+    fn token_columns_count_unicode_scalars_and_string_escapes_decode() {
+        let tokens = tokenize(1, "\"أ🙂\\n\" + 1").expect("expression should tokenize");
+
+        assert_eq!(tokens[0].column, 1);
+        assert_eq!(tokens[0].kind, TokenKind::String("أ🙂\n".to_owned()));
+        assert_eq!(tokens[1].column, 8);
+        assert_eq!(tokens[1].kind, TokenKind::Operator("+".to_owned()));
+        assert_eq!(tokens[2].column, 10);
+        assert_eq!(tokens[2].kind, TokenKind::Number(1.0));
+    }
+
+    #[test]
+    fn multiple_string_escapes_keep_the_segments_between_them() {
+        let tokens = tokenize(1, "\"before\\nmid\\tend\"")
+            .expect("expression should tokenize");
+
+        assert_eq!(
+            tokens[0].kind,
+            TokenKind::String("before\nmid\tend".to_owned())
+        );
+    }
 }
 
 struct ExprParser {
