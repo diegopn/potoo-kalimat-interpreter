@@ -8,6 +8,39 @@ pub(crate) fn parse(source: &str) -> Result<ParsedProgram, Vec<Diagnostic>> {
     Parser::new(source).parse_program()
 }
 
+fn trim_source_line(source: &str) -> &str {
+    let bytes = source.as_bytes();
+    let has_ascii_whitespace_at_edge = bytes
+        .first()
+        .is_some_and(|byte| byte.is_ascii_whitespace())
+        || bytes
+            .last()
+            .is_some_and(|byte| byte.is_ascii_whitespace());
+
+    if has_ascii_whitespace_at_edge {
+        source.trim_ascii().trim()
+    } else {
+        source.trim()
+    }
+}
+
+#[cfg(test)]
+mod whitespace_tests {
+    use super::trim_source_line;
+
+    #[test]
+    fn line_trimming_matches_unicode_whitespace_semantics() {
+        for source in [
+            " \tНАЧАЛО \r\n",
+            "\u{2003}НАЧАЛО\u{00a0}",
+            " \u{2003}НАЧАЛО\u{00a0}\t",
+            "\u{2003} \t",
+        ] {
+            assert_eq!(trim_source_line(source), source.trim());
+        }
+    }
+}
+
 struct Parser {
     lines: Vec<SourceLine>,
     at: usize,
@@ -27,7 +60,7 @@ impl Parser {
             .lines()
             .enumerate()
             .filter_map(|(index, line)| {
-                let trimmed = line.trim();
+                let trimmed = trim_source_line(line);
                 (!trimmed.is_empty()).then(|| SourceLine {
                     number: index + 1,
                     text: trimmed.to_owned(),
