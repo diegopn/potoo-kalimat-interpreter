@@ -7,6 +7,7 @@ use std::rc::Rc;
 struct CaptureHost {
     output: Vec<String>,
     units: HashMap<String, String>,
+    unit_loads: HashMap<String, usize>,
     host_calls: Vec<(String, Vec<String>)>,
 }
 
@@ -23,11 +24,23 @@ impl Host for CaptureHost {
     }
 
     fn load_unit(&mut self, file_name: &str) -> Result<Option<String>, String> {
+        *self.unit_loads.entry(file_name.to_owned()).or_default() += 1;
         Ok(self.units.get(file_name).cloned())
     }
 
     fn register_event(&mut self, _event: &str, _procedure: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    fn read_input(
+        &mut self,
+        _prompt: Option<&str>,
+        numeric: &[bool],
+    ) -> Result<Vec<Value>, String> {
+        Ok(numeric
+            .iter()
+            .map(|_| Value::String("captured".to_owned()))
+            .collect())
     }
 
     fn host_call(
@@ -94,6 +107,7 @@ fn external_units_load_again_for_each_program_run() {
         .expect("second run should load the unit again");
 
     assert_eq!(interpreter.host().output, ["3\n", "3\n"]);
+    assert_eq!(interpreter.host().unit_loads.get("math.kalimat"), Some(&2));
 }
 
 #[test]
@@ -151,4 +165,21 @@ fn built_in_families_and_graphics_preserve_host_behavior() {
             ),
         ]
     );
+}
+
+#[test]
+fn shared_suffix_declaration_keeps_statement_precedence() {
+    let program = parse("value shared\nvalue = 4\nread shared\nprint value\nprint shared\n")
+        .expect("shared declaration and I/O program should parse");
+    let mut interpreter = Interpreter::new(CaptureHost::default());
+
+    interpreter
+        .run(&program)
+        .expect("shared declaration and I/O commands should execute");
+
+    assert_eq!(interpreter.host().output, ["4\n", "captured\n"]);
+
+    let wait_diagnostic = parse("wait( shared")
+        .expect_err("an incomplete wait call should keep its parse diagnostic");
+    assert_eq!(wait_diagnostic[0].to_string(), "1:8: expected `)`");
 }

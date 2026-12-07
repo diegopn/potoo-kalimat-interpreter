@@ -216,19 +216,6 @@ impl Parser {
                 kind: StmtKind::UseUnit(name),
             }));
         }
-        let words: Vec<_> = source.text.split_whitespace().collect();
-        if words.len() == 2
-            && matches!(
-                words[1].to_lowercase().as_str(),
-                "مشترك" | "مشتركة" | "shared"
-            )
-        {
-            self.at += 1;
-            return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
-                kind: StmtKind::Shared(words[0].to_owned()),
-            }));
-        }
         Ok(None)
     }
 
@@ -326,6 +313,19 @@ impl Parser {
         source: &SourceLine,
         span: Span,
     ) -> Result<Stmt, Vec<Diagnostic>> {
+        let words: Vec<_> = source.text.split_whitespace().collect();
+        if words.len() == 2
+            && matches!(
+                words[1].to_lowercase().as_str(),
+                "مشترك" | "مشتركة" | "shared"
+            )
+        {
+            self.at += 1;
+            return Ok(Stmt {
+                span,
+                kind: StmtKind::Shared(words[0].to_owned()),
+            });
+        }
         if let Some(equals) = find_assignment(source.text.as_str()) {
             let target = parse_target(source.number, source.text[..equals].trim())?;
             let value = parse_expression(source.number, source.text[equals + 1..].trim())?;
