@@ -5,40 +5,239 @@ impl Parser {
         let source = self.current().cloned().expect("statement exists");
         let lower = source.text.to_lowercase();
         let span = Self::line_span(source.number);
-        if starts_any(&lower, &["إذا ", "if "]) {
-            return self.parse_if();
+
+        if let Some(statement) = self.parse_control_statement(&source, &lower)? {
+            return Ok(statement);
         }
-        if starts_any(&lower, &["كرر مادام ", "while "]) {
+        if starts_any(&lower, &["ارسم.", "draw."]) {
+            return self.parse_graphics();
+        }
+        if let Some(statement) = self.parse_routine_statement(&source, &lower)? {
+            return Ok(statement);
+        }
+        if let Some(statement) = self.parse_io_statement(&source, &lower)? {
+            return Ok(statement);
+        }
+
+        self.parse_assignment_or_expression(&source, span)
+    }
+
+    fn parse_control_statement(
+        &mut self,
+        source: &SourceLine,
+        lower: &str,
+    ) -> Result<Option<Stmt>, Vec<Diagnostic>> {
+        if starts_any(lower, &["إذا ", "if "]) {
+            return Ok(Some(self.parse_if()?));
+        }
+        if starts_any(lower, &["كرر مادام ", "while "]) {
             let condition_source = strip_keyword(&source.text, &["كرر مادام", "while"]);
             let condition =
                 parse_expression(source.number, condition_source.trim().trim_end_matches(':'))?;
             self.at += 1;
             let body = self.parse_block(&["تابع", "loop"])?;
             self.consume_terminator(&["تابع", "loop"], source.number)?;
-            return Ok(Stmt {
-                span,
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
                 kind: StmtKind::While { condition, body },
-            });
+            }));
         }
-        if starts_any(&lower, &["كرر:", "loop:"]) {
+        if starts_any(lower, &["كرر:", "loop:"]) {
             self.at += 1;
             let body = self.parse_block(&["تابع", "loop"])?;
             self.consume_terminator(&["تابع", "loop"], source.number)?;
-            return Ok(Stmt {
-                span,
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
                 kind: StmtKind::Loop { body },
-            });
+            }));
         }
-        if starts_any(&lower, &["لكل ", "for "]) {
-            return self.parse_for();
+        if starts_any(lower, &["لكل ", "for "]) {
+            return Ok(Some(self.parse_for()?));
         }
-        if starts_any(&lower, &["تخير:", "select:"]) {
-            return self.parse_select();
+        if starts_any(lower, &["تخير:", "select:"]) {
+            return Ok(Some(self.parse_select()?));
         }
-        if starts_any(&lower, &["ارسم.", "draw."]) {
-            return self.parse_graphics();
+        if starts_any(lower, &["اذهب إلى ", "goto "]) {
+            let name = strip_keyword(&source.text, &["اذهب إلى", "goto"])
+                .trim()
+                .to_owned();
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::Goto(name),
+            }));
         }
-        if starts_any(&lower, &["اطبع في ", "print in "]) {
+        if starts_any(lower, &["علامة ", "label "]) {
+            let name = strip_keyword(&source.text, &["علامة", "label"])
+                .trim()
+                .trim_end_matches(':')
+                .to_owned();
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::Label(name),
+            }));
+        }
+        if starts_any(lower, &["ارجع ب", "return "]) {
+            let tail = strip_keyword(&source.text, &["ارجع ب", "return"])
+                .trim_start_matches(':')
+                .trim();
+            let value = if tail.is_empty() {
+                None
+            } else {
+                Some(parse_expression(source.number, tail)?)
+            };
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::Return(value),
+            }));
+        }
+        Ok(None)
+    }
+
+    fn parse_routine_statement(
+        &mut self,
+        source: &SourceLine,
+        lower: &str,
+    ) -> Result<Option<Stmt>, Vec<Diagnostic>> {
+        if starts_any(lower, &["شغل ", "launch "]) {
+            let call_text = strip_keyword(&source.text, &["شغل", "launch"]);
+            let (name, arguments) = parse_call_expression(source.number, call_text.trim())?;
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::Launch { name, arguments },
+            }));
+        }
+        if starts_any(lower, &["ارسل ", "send "]) {
+            let tail = strip_keyword(&source.text, &["ارسل", "send"]);
+            let (value, channel) = split_word_top_level(
+                tail,
+                if lower.starts_with("send ") {
+                    "to"
+                } else {
+                    "إلى"
+                },
+            )
+            .ok_or_else(|| vec![diagnostic(source.number, 1, "expected channel destination")])?;
+            let value = value.trim();
+            let value = if starts_any(&value.to_lowercase(), &["إشارة", "signal"]) {
+                None
+            } else {
+                Some(parse_expression(source.number, value)?)
+            };
+            let channel = parse_expression(source.number, channel.trim().trim_end_matches(':'))?;
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::Send { channel, value },
+            }));
+        }
+        if starts_any(lower, &["تسلم ", "receive "]) {
+            let tail = strip_keyword(&source.text, &["تسلم", "receive"]);
+            let (destination, channel) = split_word_top_level(
+                tail,
+                if lower.starts_with("receive ") {
+                    "from"
+                } else {
+                    "من"
+                },
+            )
+            .ok_or_else(|| vec![diagnostic(source.number, 1, "expected channel source")])?;
+            let destination = destination.trim();
+            let target = if starts_any(&destination.to_lowercase(), &["إشارة", "signal"]) {
+                None
+            } else {
+                Some(parse_target(source.number, destination)?)
+            };
+            let channel = parse_expression(source.number, channel.trim().trim_end_matches(':'))?;
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::Receive { channel, target },
+            }));
+        }
+        if starts_any(lower, &["عند حادثة ", "on event "]) {
+            let tail = strip_keyword(&source.text, &["عند حادثة", "on event"]);
+            let (event, procedure) = split_word_top_level(
+                tail,
+                if lower.starts_with("on event ") {
+                    "do"
+                } else {
+                    "نفذ"
+                },
+            )
+            .ok_or_else(|| {
+                vec![diagnostic(
+                    source.number,
+                    1,
+                    "expected event handler procedure",
+                )]
+            })?;
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::RegisterEvent {
+                    event: event.trim().to_owned(),
+                    procedure: procedure.trim().to_owned(),
+                },
+            }));
+        }
+        if starts_any(lower, &["وكل إلى ", "delegate to "]) {
+            let call_text = strip_keyword(&source.text, &["وكل إلى", "delegate to"]);
+            let (name, arguments) = parse_call_expression(source.number, call_text.trim())?;
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::TailCall { name, arguments },
+            }));
+        }
+        if starts_any(lower, &["مشترك ", "shared "]) {
+            let name = strip_keyword(&source.text, &["مشترك", "shared"])
+                .trim()
+                .to_owned();
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::Shared(name),
+            }));
+        }
+        if starts_any(lower, &["باستخدام ", "using "]) {
+            let tail = strip_keyword(&source.text, &["باستخدام", "using"]).trim();
+            let name = if starts_with_quote(tail) {
+                parse_string_literal(source.number, tail)?
+            } else {
+                tail.to_owned()
+            };
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::UseUnit(name),
+            }));
+        }
+        let words: Vec<_> = source.text.split_whitespace().collect();
+        if words.len() == 2
+            && matches!(
+                words[1].to_lowercase().as_str(),
+                "مشترك" | "مشتركة" | "shared"
+            )
+        {
+            self.at += 1;
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
+                kind: StmtKind::Shared(words[0].to_owned()),
+            }));
+        }
+        Ok(None)
+    }
+
+    fn parse_io_statement(
+        &mut self,
+        source: &SourceLine,
+        lower: &str,
+    ) -> Result<Option<Stmt>, Vec<Diagnostic>> {
+        if starts_any(lower, &["اطبع في ", "print in "]) {
             let tail = strip_keyword(&source.text, &["اطبع في", "print in"]);
             let (file, values) = split_once_top_level(tail, ':')
                 .ok_or_else(|| vec![diagnostic(source.number, 1, "expected `:` after file")])?;
@@ -46,26 +245,26 @@ impl Parser {
             let (values, newline) = strip_ellipsis(values.trim());
             let values = parse_expression_list(source.number, values)?;
             self.at += 1;
-            return Ok(Stmt {
-                span,
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
                 kind: StmtKind::PrintFile {
                     file,
                     values,
                     newline,
                 },
-            });
+            }));
         }
-        if starts_any(&lower, &["اطبع ", "print "]) || lower == "اطبع" || lower == "print" {
+        if starts_any(lower, &["اطبع ", "print "]) || lower == "اطبع" || lower == "print" {
             let tail = strip_keyword(&source.text, &["اطبع", "print"]);
             let (tail, newline) = strip_ellipsis(tail.trim());
             let values = parse_expression_list(source.number, tail)?;
             self.at += 1;
-            return Ok(Stmt {
-                span,
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
                 kind: StmtKind::Print { values, newline },
-            });
+            }));
         }
-        if starts_any(&lower, &["اقرأ من ", "read from "]) {
+        if starts_any(lower, &["اقرأ من ", "read from "]) {
             let tail = strip_keyword(&source.text, &["اقرأ من", "read from"]);
             let (file, destinations) = split_once_top_level(tail, ':')
                 .ok_or_else(|| vec![diagnostic(source.number, 1, "expected `:` after file")])?;
@@ -75,12 +274,12 @@ impl Parser {
                 .map(|item| parse_target(source.number, item.trim()))
                 .collect::<Result<Vec<_>, _>>()?;
             self.at += 1;
-            return Ok(Stmt {
-                span,
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
                 kind: StmtKind::ReadFile { file, targets },
-            });
+            }));
         }
-        if starts_any(&lower, &["اقرأ ", "read "]) || lower == "اقرأ" || lower == "read" {
+        if starts_any(lower, &["اقرأ ", "read "]) || lower == "اقرأ" || lower == "read" {
             let tail = strip_keyword(&source.text, &["اقرأ", "read"]);
             let parts = split_top_level(tail.trim(), ',');
             let mut prompt = None;
@@ -106,183 +305,27 @@ impl Parser {
                 )]);
             }
             self.at += 1;
-            return Ok(Stmt {
-                span,
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
                 kind: StmtKind::Read { prompt, targets },
-            });
+            }));
         }
-        if starts_any(&lower, &["شغل ", "launch "]) {
-            let call_text = strip_keyword(&source.text, &["شغل", "launch"]);
-            let (name, arguments) = parse_call_expression(source.number, call_text.trim())?;
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::Launch { name, arguments },
-            });
-        }
-        if starts_any(&lower, &["ارسل ", "send "]) {
-            let tail = strip_keyword(&source.text, &["ارسل", "send"]);
-            let (value, channel) = split_word_top_level(
-                tail,
-                if lower.starts_with("send ") {
-                    "to"
-                } else {
-                    "إلى"
-                },
-            )
-            .ok_or_else(|| vec![diagnostic(source.number, 1, "expected channel destination")])?;
-            let value = value.trim();
-            let value = if starts_any(&value.to_lowercase(), &["إشارة", "signal"]) {
-                None
-            } else {
-                Some(parse_expression(source.number, value)?)
-            };
-            let channel = parse_expression(source.number, channel.trim().trim_end_matches(':'))?;
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::Send { channel, value },
-            });
-        }
-        if starts_any(&lower, &["تسلم ", "receive "]) {
-            let tail = strip_keyword(&source.text, &["تسلم", "receive"]);
-            let (destination, channel) = split_word_top_level(
-                tail,
-                if lower.starts_with("receive ") {
-                    "from"
-                } else {
-                    "من"
-                },
-            )
-            .ok_or_else(|| vec![diagnostic(source.number, 1, "expected channel source")])?;
-            let destination = destination.trim();
-            let target = if starts_any(&destination.to_lowercase(), &["إشارة", "signal"]) {
-                None
-            } else {
-                Some(parse_target(source.number, destination)?)
-            };
-            let channel = parse_expression(source.number, channel.trim().trim_end_matches(':'))?;
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::Receive { channel, target },
-            });
-        }
-        if starts_any(&lower, &["عند حادثة ", "on event "]) {
-            let tail = strip_keyword(&source.text, &["عند حادثة", "on event"]);
-            let (event, procedure) = split_word_top_level(
-                tail,
-                if lower.starts_with("on event ") {
-                    "do"
-                } else {
-                    "نفذ"
-                },
-            )
-            .ok_or_else(|| {
-                vec![diagnostic(
-                    source.number,
-                    1,
-                    "expected event handler procedure",
-                )]
-            })?;
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::RegisterEvent {
-                    event: event.trim().to_owned(),
-                    procedure: procedure.trim().to_owned(),
-                },
-            });
-        }
-        if starts_any(&lower, &["اذهب إلى ", "goto "]) {
-            let name = strip_keyword(&source.text, &["اذهب إلى", "goto"])
-                .trim()
-                .to_owned();
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::Goto(name),
-            });
-        }
-        if starts_any(&lower, &["علامة ", "label "]) {
-            let name = strip_keyword(&source.text, &["علامة", "label"])
-                .trim()
-                .trim_end_matches(':')
-                .to_owned();
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::Label(name),
-            });
-        }
-        if starts_any(&lower, &["وكل إلى ", "delegate to "]) {
-            let call_text = strip_keyword(&source.text, &["وكل إلى", "delegate to"]);
-            let (name, arguments) = parse_call_expression(source.number, call_text.trim())?;
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::TailCall { name, arguments },
-            });
-        }
-        if starts_any(&lower, &["ارجع ب", "return "]) {
-            let tail = strip_keyword(&source.text, &["ارجع ب", "return"])
-                .trim_start_matches(':')
-                .trim();
-            let value = if tail.is_empty() {
-                None
-            } else {
-                Some(parse_expression(source.number, tail)?)
-            };
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::Return(value),
-            });
-        }
-        if starts_any(&lower, &["مشترك ", "shared "]) {
-            let name = strip_keyword(&source.text, &["مشترك", "shared"])
-                .trim()
-                .to_owned();
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::Shared(name),
-            });
-        }
-        if starts_any(&lower, &["باستخدام ", "using "]) {
-            let tail = strip_keyword(&source.text, &["باستخدام", "using"]).trim();
-            let name = if starts_with_quote(tail) {
-                parse_string_literal(source.number, tail)?
-            } else {
-                tail.to_owned()
-            };
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::UseUnit(name),
-            });
-        }
-        if starts_any(&lower, &["انتظر(", "wait("]) {
+        if starts_any(lower, &["انتظر(", "wait("]) {
             let expression = parse_expression(source.number, &source.text)?;
             self.at += 1;
-            return Ok(Stmt {
-                span,
+            return Ok(Some(Stmt {
+                span: Self::line_span(source.number),
                 kind: StmtKind::Expression(expression),
-            });
+            }));
         }
-        let words: Vec<_> = source.text.split_whitespace().collect();
-        if words.len() == 2
-            && matches!(
-                words[1].to_lowercase().as_str(),
-                "مشترك" | "مشتركة" | "shared"
-            )
-        {
-            self.at += 1;
-            return Ok(Stmt {
-                span,
-                kind: StmtKind::Shared(words[0].to_owned()),
-            });
-        }
+        Ok(None)
+    }
+
+    fn parse_assignment_or_expression(
+        &mut self,
+        source: &SourceLine,
+        span: Span,
+    ) -> Result<Stmt, Vec<Diagnostic>> {
         if let Some(equals) = find_assignment(source.text.as_str()) {
             let target = parse_target(source.number, source.text[..equals].trim())?;
             let value = parse_expression(source.number, source.text[equals + 1..].trim())?;

@@ -7,6 +7,7 @@ use std::rc::Rc;
 struct CaptureHost {
     output: Vec<String>,
     units: HashMap<String, String>,
+    host_calls: Vec<(String, Vec<String>)>,
 }
 
 impl Host for CaptureHost {
@@ -27,6 +28,19 @@ impl Host for CaptureHost {
 
     fn register_event(&mut self, _event: &str, _procedure: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    fn host_call(
+        &mut self,
+        _receiver: Option<Value>,
+        name: &str,
+        arguments: Vec<Value>,
+    ) -> Result<Value, String> {
+        self.host_calls.push((
+            name.to_owned(),
+            arguments.iter().map(ToString::to_string).collect(),
+        ));
+        Ok(Value::Uninitialized)
     }
 }
 
@@ -109,4 +123,32 @@ fn arrays_display_with_stable_nested_and_cyclic_text() {
     let value = Value::Array(Rc::clone(&cycle));
     cycle.borrow_mut().push(value.clone());
     assert_eq!(value.to_string(), "[[<cycle>]]");
+}
+
+#[test]
+fn built_in_families_and_graphics_preserve_host_behavior() {
+    let program = parse(
+        "print sqrt(9), first(\"Kalimat\", 3)\nitems = array(2)\nprint length(items)\nارسم.خط(1, 2) - (3, 4), 7\nارسم.طيف \"bird.png\" في (10, 20)\n",
+    )
+    .expect("built-in and graphics program should parse");
+    let mut interpreter = Interpreter::new(CaptureHost::default());
+
+    interpreter
+        .run(&program)
+        .expect("built-ins and graphics commands should execute");
+
+    assert_eq!(interpreter.host().output, ["3 Kal\n", "2\n"]);
+    assert_eq!(
+        interpreter.host().host_calls,
+        [
+            (
+                "draw_line".to_owned(),
+                ["1", "2", "3", "4", "7"].map(str::to_owned).to_vec(),
+            ),
+            (
+                "draw_sprite".to_owned(),
+                ["bird.png", "10", "20"].map(str::to_owned).to_vec(),
+            ),
+        ]
+    );
 }
