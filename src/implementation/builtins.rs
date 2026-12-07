@@ -1,4 +1,6 @@
-fn canonical_builtin(name: &str) -> String {
+use super::*;
+
+pub(super) fn canonical_builtin(name: &str) -> String {
     let lower = name.to_lowercase();
     match lower.as_str() {
         "جا" => "sin",
@@ -68,7 +70,7 @@ fn canonical_builtin(name: &str) -> String {
     .to_owned()
 }
 
-fn require_integer(value: Value, span: Span) -> Result<i64, RuntimeError> {
+pub(super) fn require_integer(value: Value, span: Span) -> Result<i64, RuntimeError> {
     match value {
         Value::Number(number)
             if number.is_finite()
@@ -85,7 +87,7 @@ fn require_integer(value: Value, span: Span) -> Result<i64, RuntimeError> {
     }
 }
 
-fn coerce_number(value: Value) -> Result<Value, String> {
+pub(super) fn coerce_number(value: Value) -> Result<Value, String> {
     match value {
         Value::Number(_) => Ok(value),
         Value::String(text) => text
@@ -97,7 +99,7 @@ fn coerce_number(value: Value) -> Result<Value, String> {
     }
 }
 
-fn make_multidimensional_array(dimensions: &[usize]) -> Value {
+pub(super) fn make_multidimensional_array(dimensions: &[usize]) -> Value {
     let length = dimensions.first().copied().unwrap_or(0);
     let items = (0..length)
         .map(|_| {
@@ -111,7 +113,7 @@ fn make_multidimensional_array(dimensions: &[usize]) -> Value {
     Value::Array(Rc::new(RefCell::new(items)))
 }
 
-fn is_type_name(name: &str) -> bool {
+pub(super) fn is_type_name(name: &str) -> bool {
     matches!(
         name.to_lowercase().as_str(),
         "integer"
@@ -133,7 +135,7 @@ fn is_type_name(name: &str) -> bool {
     )
 }
 
-fn apply_binary(
+pub(super) fn apply_binary(
     left: Value,
     operator: syntax::BinaryOp,
     right: Value,
@@ -207,7 +209,7 @@ fn apply_binary(
     Ok(result)
 }
 
-fn value_is_a(
+pub(super) fn value_is_a(
     value: &Value,
     type_value: &Value,
     classes: &HashMap<String, syntax::ClassDef>,
@@ -243,7 +245,7 @@ fn value_is_a(
         || (actual == "boolean" && type_name == "bool")
 }
 
-fn class_is_a(
+pub(super) fn class_is_a(
     class_name: &str,
     target: &str,
     classes: &HashMap<String, syntax::ClassDef>,
@@ -263,11 +265,11 @@ fn class_is_a(
     })
 }
 
-fn validate_dictionary_key(value: &Value) -> Result<(), String> {
+pub(super) fn validate_dictionary_key(value: &Value) -> Result<(), String> {
     validate_dictionary_key_inner(value, &mut HashSet::new())
 }
 
-fn validate_dictionary_key_inner(
+pub(super) fn validate_dictionary_key_inner(
     value: &Value,
     seen_arrays: &mut HashSet<usize>,
 ) -> Result<(), String> {
@@ -293,7 +295,7 @@ fn validate_dictionary_key_inner(
     }
 }
 
-fn validate_graphics_arguments(
+pub(super) fn validate_graphics_arguments(
     command: &str,
     arguments: &[Value],
     span: Span,
@@ -335,11 +337,15 @@ fn validate_graphics_arguments(
     Ok(())
 }
 
-fn dictionary_key_equal(left: &Value, right: &Value) -> bool {
+pub(super) fn dictionary_key_equal(left: &Value, right: &Value) -> bool {
     key_equal_inner(left, right, &mut HashSet::new())
 }
 
-fn key_equal_inner(left: &Value, right: &Value, seen: &mut HashSet<(usize, usize)>) -> bool {
+pub(super) fn key_equal_inner(
+    left: &Value,
+    right: &Value,
+    seen: &mut HashSet<(usize, usize)>,
+) -> bool {
     match (left, right) {
         (Value::Number(a), Value::Number(b)) => a == b,
         (Value::String(a), Value::String(b)) => a == b,
@@ -360,20 +366,20 @@ fn key_equal_inner(left: &Value, right: &Value, seen: &mut HashSet<(usize, usize
     }
 }
 
-fn runtime_error(message: impl Into<String>) -> RuntimeError {
+pub(super) fn runtime_error(message: impl Into<String>) -> RuntimeError {
     RuntimeError {
         message: message.into(),
     }
 }
-fn runtime_error_at(span: &Span, message: impl Into<String>) -> RuntimeError {
+pub(super) fn runtime_error_at(span: &Span, message: impl Into<String>) -> RuntimeError {
     runtime_error(format!("{}:{}: {}", span.line, span.column, message.into()))
 }
 
-fn take_first_characters(source: &str, count: usize) -> String {
+pub(super) fn take_first_characters(source: &str, count: usize) -> String {
     source.chars().take(count).collect()
 }
 
-fn take_last_characters(source: &str, count: usize) -> String {
+pub(super) fn take_last_characters(source: &str, count: usize) -> String {
     let start = source
         .char_indices()
         .rev()

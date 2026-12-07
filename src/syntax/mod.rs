@@ -1,5 +1,10 @@
 use std::collections::HashMap;
 
-include!("model.rs");
-include!("parser.rs");
-include!("expression.rs");
+pub(crate) mod model;
+pub(crate) use model::*;
+mod expression;
+mod parser;
+
+use expression::{matching_close, parse_expression};
+use parser::matching_delimiter;
+pub use parser::parse;

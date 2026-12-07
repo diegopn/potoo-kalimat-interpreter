@@ -1,0 +1,112 @@
+use potoo_kalimat_interpreter::{Host, Interpreter, Value, parse};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+#[derive(Default)]
+struct CaptureHost {
+    output: Vec<String>,
+    units: HashMap<String, String>,
+}
+
+impl Host for CaptureHost {
+    fn write_output(&mut self, values: &[Value], newline: bool) -> Result<(), String> {
+        let line = values
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.output
+            .push(if newline { format!("{line}\n") } else { line });
+        Ok(())
+    }
+
+    fn load_unit(&mut self, file_name: &str) -> Result<Option<String>, String> {
+        Ok(self.units.get(file_name).cloned())
+    }
+
+    fn register_event(&mut self, _event: &str, _procedure: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn repeated_runs_preserve_function_and_goto_behavior() {
+    let program = parse(
+        "func increment(value)\nreturn value + 1\nend\nfor outer from 1 to 3\ninner = 0\nlabel again\ninner = increment(inner)\nif inner < 2\ngoto again\ndone\nloop\nprint inner\n",
+    )
+    .expect("program should parse");
+    let mut interpreter = Interpreter::new(CaptureHost::default());
+
+    interpreter.run(&program).expect("first run should succeed");
+    interpreter
+        .run(&program)
+        .expect("second run should succeed");
+
+    assert_eq!(interpreter.host().output, ["2\n", "2\n"]);
+}
+
+#[test]
+fn methods_keep_field_access_behavior() {
+    let program = parse(
+        "class Counter\nhas value\nend\nreply Counter self to increment(amount)\nvalue $ self = value $ self + amount\nreturn value $ self\nend\ncounter = Counter new\nvalue $ counter = 1\nanswer = counter:increment(2)\nprint answer\n",
+    )
+    .expect("method program should parse");
+    let mut interpreter = Interpreter::new(CaptureHost::default());
+
+    interpreter
+        .run(&program)
+        .expect("method call should succeed");
+
+    assert_eq!(interpreter.host().output, ["3\n"]);
+}
+
+#[test]
+fn external_units_load_again_for_each_program_run() {
+    let program = parse("using \"math.kalimat\"\nanswer = increment(2)\nprint answer\n")
+        .expect("program should parse");
+    let mut host = CaptureHost::default();
+    host.units.insert(
+        "math.kalimat".to_owned(),
+        "func increment(value)\nreturn value + 1\nend\n".to_owned(),
+    );
+    let mut interpreter = Interpreter::new(host);
+
+    interpreter
+        .run(&program)
+        .expect("first run should load the unit");
+    interpreter
+        .run(&program)
+        .expect("second run should load the unit again");
+
+    assert_eq!(interpreter.host().output, ["3\n", "3\n"]);
+}
+
+#[test]
+fn event_dispatch_keeps_shared_definitions_available_after_run() {
+    let program = parse("proc greet()\nprint \"hello\"\nend\non event click do greet\n")
+        .expect("event program should parse");
+    let mut interpreter = Interpreter::new(CaptureHost::default());
+
+    interpreter.run(&program).expect("event should register");
+    interpreter
+        .dispatch_event("click", Vec::new())
+        .expect("registered event should dispatch");
+
+    assert_eq!(interpreter.host().output, ["hello\n"]);
+}
+
+#[test]
+fn arrays_display_with_stable_nested_and_cyclic_text() {
+    let values = Value::Array(Rc::new(RefCell::new(vec![
+        Value::Number(1.0),
+        Value::String("x".to_owned()),
+        Value::Boolean(true),
+    ])));
+    assert_eq!(values.to_string(), "[1, x, صحيح]");
+
+    let cycle = Rc::new(RefCell::new(Vec::new()));
+    let value = Value::Array(Rc::clone(&cycle));
+    cycle.borrow_mut().push(value.clone());
+    assert_eq!(value.to_string(), "[[<cycle>]]");
+}

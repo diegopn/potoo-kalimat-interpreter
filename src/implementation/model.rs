@@ -1,5 +1,7 @@
-const MAX_STEPS: u64 = 1_000_000;
-const MAX_CALL_DEPTH: usize = 128;
+use super::*;
+
+pub(super) const MAX_STEPS: u64 = 1_000_000;
+pub(super) const MAX_CALL_DEPTH: usize = 128;
 
 pub type ArrayValue = Rc<RefCell<Vec<Value>>>;
 pub type DictionaryValue = Rc<RefCell<Vec<(Value, Value)>>>;
@@ -45,54 +47,59 @@ impl Value {
         }
     }
 
-    fn number(&self) -> Option<f64> {
+    pub(super) fn number(&self) -> Option<f64> {
         match self {
             Self::Number(number) => Some(*number),
             _ => None,
         }
     }
 
-    fn display_text(&self) -> String {
-        self.display_inner(&mut HashSet::new())
+    pub(super) fn display_text(&self) -> String {
+        let mut output = String::new();
+        self.write_display(&mut output, &mut HashSet::new())
+            .expect("writing formatted values to a string cannot fail");
+        output
     }
 
-    fn display_inner(&self, seen_arrays: &mut HashSet<usize>) -> String {
+    fn write_display(
+        &self,
+        output: &mut impl fmt::Write,
+        seen_arrays: &mut HashSet<usize>,
+    ) -> fmt::Result {
         match self {
-            Self::Number(number) if number.fract() == 0.0 => format!("{number:.0}"),
-            Self::Number(number) => number.to_string(),
-            Self::String(value) => value.clone(),
-            Self::Boolean(true) => "صحيح".to_owned(),
-            Self::Boolean(false) => "خطأ".to_owned(),
+            Self::Number(number) if number.fract() == 0.0 => write!(output, "{number:.0}"),
+            Self::Number(number) => write!(output, "{number}"),
+            Self::String(value) => output.write_str(value),
+            Self::Boolean(true) => output.write_str("صحيح"),
+            Self::Boolean(false) => output.write_str("خطأ"),
             Self::Array(values) => {
                 let identity = Rc::as_ptr(values) as usize;
                 if !seen_arrays.insert(identity) {
-                    return "[<cycle>]".to_owned();
+                    return output.write_str("[<cycle>]");
                 }
-                let text = format!(
-                    "[{}]",
-                    values
-                        .borrow()
-                        .iter()
-                        .map(|value| value.display_inner(seen_arrays))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
+                output.write_char('[')?;
+                for (index, value) in values.borrow().iter().enumerate() {
+                    if index > 0 {
+                        output.write_str(", ")?;
+                    }
+                    value.write_display(output, seen_arrays)?;
+                }
                 seen_arrays.remove(&identity);
-                text
+                output.write_char(']')
             }
-            Self::Dictionary(_) => "{...}".to_owned(),
-            Self::Object(object) => format!("<{} object>", object.borrow().class_name),
-            Self::Class(name) | Self::TypeName(name) => name.clone(),
-            Self::Channel(id) => format!("<channel {id}>"),
-            Self::File(id) => format!("<file {id}>"),
-            Self::Uninitialized => "<uninitialized>".to_owned(),
+            Self::Dictionary(_) => output.write_str("{...}"),
+            Self::Object(object) => write!(output, "<{} object>", object.borrow().class_name),
+            Self::Class(name) | Self::TypeName(name) => output.write_str(name),
+            Self::Channel(id) => write!(output, "<channel {id}>"),
+            Self::File(id) => write!(output, "<file {id}>"),
+            Self::Uninitialized => output.write_str("<uninitialized>"),
         }
     }
 }
 
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.display_text())
+        self.write_display(f, &mut HashSet::new())
     }
 }
 

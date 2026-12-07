@@ -1,0 +1,45 @@
+use super::*;
+
+impl Parser {
+    pub(super) fn parse_block(
+        &mut self,
+        terminators: &[&str],
+    ) -> Result<Vec<Stmt>, Vec<Diagnostic>> {
+        let mut statements = Vec::new();
+        while let Some(line) = self.current() {
+            if matches_word(&line.text, terminators) {
+                return Ok(statements);
+            }
+            statements.push(self.parse_statement()?);
+        }
+        let line = self.lines.last().map_or(1, |line| line.number);
+        Err(vec![diagnostic(
+            line,
+            1,
+            format!("missing `{}`", terminators[0]),
+        )])
+    }
+
+    pub(super) fn consume_terminator(
+        &mut self,
+        terminators: &[&str],
+        fallback_line: usize,
+    ) -> Result<(), Vec<Diagnostic>> {
+        let Some(line) = self.current() else {
+            return Err(vec![diagnostic(
+                fallback_line,
+                1,
+                format!("missing `{}`", terminators[0]),
+            )]);
+        };
+        if !matches_word(&line.text, terminators) {
+            return Err(vec![diagnostic(
+                line.number,
+                1,
+                format!("expected `{}`", terminators[0]),
+            )]);
+        }
+        self.at += 1;
+        Ok(())
+    }
+}

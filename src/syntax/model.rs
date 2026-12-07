@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Span {
     pub line: usize,
@@ -22,8 +25,8 @@ impl std::fmt::Display for Diagnostic {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ParsedProgram {
-    pub main: Vec<Stmt>,
-    pub unit_globals: Vec<Stmt>,
+    pub main: Arc<Vec<Stmt>>,
+    pub unit_globals: Arc<Vec<Stmt>>,
     pub procedures: HashMap<String, Procedure>,
     pub functions: HashMap<String, Procedure>,
     pub classes: HashMap<String, ClassDef>,
@@ -33,8 +36,8 @@ pub(crate) struct ParsedProgram {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Procedure {
-    pub parameters: Vec<String>,
-    pub body: Vec<Stmt>,
+    pub parameters: Arc<[String]>,
+    pub body: Arc<[Stmt]>,
     pub span: Span,
 }
 
@@ -58,8 +61,8 @@ pub(crate) struct MethodDef {
     pub class_name: String,
     pub receiver: String,
     pub name: String,
-    pub parameters: Vec<String>,
-    pub body: Vec<Stmt>,
+    pub parameters: Arc<[String]>,
+    pub body: Arc<[Stmt]>,
     pub returns_value: bool,
     pub span: Span,
 }

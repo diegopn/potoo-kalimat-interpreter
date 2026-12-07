@@ -16,3 +16,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "potoo-kalimat"
 path = "src/bin/potoo-kalimat.rs"
+
+[profile.release]
+strip = "symbols"

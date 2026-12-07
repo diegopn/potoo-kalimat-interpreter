@@ -5,21 +5,7 @@
 //! event, and process effects are delegated to the host.
 
 mod syntax;
-pub use syntax::{Diagnostic, Span};
+pub use syntax::model::{Diagnostic, Span};
 
-mod implementation {
-    use super::syntax;
-    use super::{Diagnostic, Span};
-    use std::cell::RefCell;
-    use std::collections::{HashMap, HashSet};
-    use std::fmt;
-    use std::io::{self, Write};
-    use std::rc::Rc;
-
-    include!("implementation/model.rs");
-    include!("implementation/syntax.rs");
-    include!("implementation/runtime.rs");
-    include!("implementation/builtins.rs");
-}
-
+mod implementation;
 pub use implementation::*;
