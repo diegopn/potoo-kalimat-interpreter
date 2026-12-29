@@ -14,7 +14,7 @@ impl Parser {
         };
         let english = if returns_value { "func" } else { "proc" };
         let header = strip_keyword(&source.text, &[keyword, english]);
-        let (name, parameters) = parse_header_call(source.number, header)?;
+        let (name, parameters) = parse_header_call(&source, header)?;
         self.at += 1;
         let body = self.parse_block(&["نهاية", "end"])?;
         self.consume_terminator(&["نهاية", "end"], source.number)?;
@@ -23,7 +23,7 @@ impl Parser {
             Procedure {
                 parameters: Arc::from(parameters),
                 body: Arc::from(body),
-                span: Self::line_span(source.number),
+                span: Self::line_span(&source),
             },
         ))
     }
@@ -34,10 +34,14 @@ impl Parser {
             .trim_end_matches(':')
             .trim();
         if header.is_empty() {
-            return Err(vec![diagnostic(source.number, 1, "expected class name")]);
+            return Err(vec![diagnostic(
+                source.number,
+                source.column,
+                "expected class name",
+            )]);
         }
         let mut class = ClassDef {
-            span: Self::line_span(source.number),
+            span: Self::line_span(&source),
             ..ClassDef::default()
         };
         self.at += 1;
@@ -75,7 +79,7 @@ impl Parser {
                         .trim_start_matches(':')
                         .trim();
                 for signature in split_top_level(tail, ',') {
-                    let (name, parameters) = parse_header_call(line.number, signature.trim())?;
+                    let (name, parameters) = parse_header_call(&line, signature.trim())?;
                     class.declared_methods.push(MethodSignature {
                         name,
                         parameters,
@@ -83,7 +87,11 @@ impl Parser {
                     });
                 }
             } else {
-                return Err(vec![diagnostic(line.number, 1, "unsupported class member")]);
+                return Err(vec![diagnostic(
+                    line.number,
+                    line.column,
+                    "unsupported class member",
+                )]);
             }
             self.at += 1;
         }
@@ -107,7 +115,7 @@ impl Parser {
         .ok_or_else(|| {
             vec![diagnostic(
                 source.number,
-                1,
+                source.column,
                 "expected method receiver and method name",
             )]
         })?;
@@ -117,12 +125,12 @@ impl Parser {
         if class_name.is_empty() || receiver.is_empty() {
             return Err(vec![diagnostic(
                 source.number,
-                1,
+                source.column,
                 "expected class name and explicit receiver",
             )]);
         }
         let (name, parameters) = parse_header_call(
-            source.number,
+            &source,
             method
                 .trim()
                 .trim_start_matches(':')
@@ -139,7 +147,7 @@ impl Parser {
             parameters: Arc::from(parameters),
             body: Arc::from(body),
             returns_value,
-            span: Self::line_span(source.number),
+            span: Self::line_span(&source),
         })
     }
 }

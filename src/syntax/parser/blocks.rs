@@ -8,14 +8,18 @@ impl Parser {
         let mut statements = Vec::new();
         while let Some(line) = self.current() {
             if matches_word(&line.text, terminators) {
+                validate_labels(&statements)?;
                 return Ok(statements);
             }
             statements.push(self.parse_statement()?);
         }
-        let line = self.lines.last().map_or(1, |line| line.number);
+        let (line, column) = self
+            .lines
+            .last()
+            .map_or((1, 1), |line| (line.number, line.column));
         Err(vec![diagnostic(
             line,
-            1,
+            column,
             format!("missing `{}`", terminators[0]),
         )])
     }
@@ -35,11 +39,27 @@ impl Parser {
         if !matches_word(&line.text, terminators) {
             return Err(vec![diagnostic(
                 line.number,
-                1,
+                line.column,
                 format!("expected `{}`", terminators[0]),
             )]);
         }
         self.at += 1;
         Ok(())
     }
+}
+
+pub(super) fn validate_labels(statements: &[Stmt]) -> Result<(), Vec<Diagnostic>> {
+    let mut labels = std::collections::HashSet::new();
+    for statement in statements {
+        if let StmtKind::Label(name) = &statement.kind
+            && !labels.insert(name)
+        {
+            return Err(vec![diagnostic(
+                statement.span.line,
+                statement.span.column,
+                format!("duplicate label `{name}`"),
+            )]);
+        }
+    }
+    Ok(())
 }

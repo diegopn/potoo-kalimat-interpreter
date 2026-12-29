@@ -4,12 +4,12 @@ pub(super) fn insert_unique<T>(
     map: &mut HashMap<String, T>,
     name: String,
     value: T,
-    line: usize,
+    line: &SourceLine,
 ) -> Result<(), Vec<Diagnostic>> {
     if map.insert(name.clone(), value).is_some() {
         Err(vec![diagnostic(
-            line,
-            1,
+            line.number,
+            line.column,
             format!("duplicate definition `{name}`"),
         )])
     } else {
@@ -98,7 +98,7 @@ pub(super) fn split_top_level(source: &str, delimiter: char) -> Vec<&str> {
             '"' | '\'' => quoted = Some(ch),
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            _ if ch == delimiter && depth == 0 => {
+            _ if (ch == delimiter || (delimiter == ',' && ch == '،')) && depth == 0 => {
                 parts.push(&source[start..at]);
                 start = at + ch.len_utf8();
             }
@@ -147,7 +147,7 @@ pub(super) fn split_word_top_level<'a>(source: &'a str, word: &str) -> Option<(&
                 || source[end..]
                     .chars()
                     .next()
-                    .is_some_and(char::is_whitespace);
+                    .is_some_and(|character| character.is_whitespace() || character == ':');
             if before && after {
                 return Some((&source[..at], &source[end..]));
             }
@@ -177,15 +177,18 @@ pub(super) fn starts_with_quote(source: &str) -> bool {
     source.starts_with('"') || source.starts_with('\'')
 }
 
-pub(super) fn parse_string_literal(line: usize, source: &str) -> Result<String, Vec<Diagnostic>> {
+pub(super) fn parse_string_literal(
+    line: &SourceLine,
+    source: &str,
+) -> Result<String, Vec<Diagnostic>> {
     let trimmed = source.trim();
     let mut chars = trimmed.chars();
     let quote = chars
         .next()
         .filter(|ch| *ch == '"' || *ch == '\'')
-        .ok_or_else(|| vec![diagnostic(line, 1, "expected quoted string")])?;
+        .ok_or_else(|| vec![diagnostic_in(line, trimmed, "expected quoted string")])?;
     if !trimmed.ends_with(quote) || trimmed.len() < quote.len_utf8() * 2 {
-        return Err(vec![diagnostic(line, 1, "unterminated string")]);
+        return Err(vec![diagnostic_in(line, trimmed, "unterminated string")]);
     }
     let inner = &trimmed[quote.len_utf8()..trimmed.len() - quote.len_utf8()];
     let mut result = String::new();
@@ -220,75 +223,97 @@ pub(super) fn parse_expression_list(
     }
     split_top_level(source, ',')
         .into_iter()
-        .map(|part| parse_expression(line, part.trim()))
+        .map(|part| {
+            let part = part.trim();
+            let offset = source[..part.as_ptr() as usize - source.as_ptr() as usize]
+                .chars()
+                .count();
+            shift_expression_result(parse_expression(line, part), offset)
+        })
         .collect()
 }
 
 pub(super) fn parse_header_call(
-    line: usize,
-    source: &str,
+    line: &SourceLine,
+    fragment: &str,
 ) -> Result<(String, Vec<String>), Vec<Diagnostic>> {
-    let source = source.trim().trim_end_matches(':').trim();
+    let source = fragment.trim().trim_end_matches(':').trim();
     let open = source
         .find('(')
-        .ok_or_else(|| vec![diagnostic(line, 1, "expected parameter list")])?;
+        .ok_or_else(|| vec![diagnostic_in(line, source, "expected parameter list")])?;
     let close = matching_close(source, open)
-        .ok_or_else(|| vec![diagnostic(line, open + 1, "expected `)`")])?;
-    if !source[close + 1..].trim().is_empty() {
-        return Err(vec![diagnostic(
+        .ok_or_else(|| vec![diagnostic_in(line, &source[open..], "expected `)`")])?;
+    let trailing = source[close + 1..].trim_start();
+    if !trailing.is_empty() {
+        return Err(vec![diagnostic_in(
             line,
-            close + 2,
+            trailing,
             "unexpected text after parameter list",
         )]);
     }
-    let name = source[..open].trim().to_owned();
-    if name.is_empty() {
-        return Err(vec![diagnostic(line, 1, "expected name")]);
+    let name = source[..open].trim();
+    if !is_identifier(name) {
+        return Err(vec![diagnostic_in(line, name, "invalid name")]);
     }
     let mut parameters = Vec::new();
-    for part in split_top_level(&source[open + 1..close], ',') {
+    let list = &source[open + 1..close];
+    if list.trim().is_empty() {
+        return Ok((name.to_owned(), parameters));
+    }
+    for part in split_top_level(list, ',') {
         let parameter = part.trim();
-        if parameter.is_empty() {
-            continue;
+        if !is_identifier(parameter) {
+            return Err(vec![diagnostic_in(
+                line,
+                parameter,
+                "invalid or empty parameter",
+            )]);
         }
         if parameters.iter().any(|existing| existing == parameter) {
-            return Err(vec![diagnostic(line, open + 2, "duplicate parameter")]);
+            return Err(vec![diagnostic_in(line, parameter, "duplicate parameter")]);
         }
         parameters.push(parameter.to_owned());
     }
-    Ok((name, parameters))
+    Ok((name.to_owned(), parameters))
 }
 
 pub(super) fn parse_call_expression(
-    line: usize,
-    source: &str,
+    line: &SourceLine,
+    fragment: &str,
 ) -> Result<(String, Vec<Expr>), Vec<Diagnostic>> {
-    let source = source.trim().trim_end_matches(':').trim();
+    let source = fragment.trim().trim_end_matches(':').trim();
     let open = source
         .find('(')
-        .ok_or_else(|| vec![diagnostic(line, 1, "expected call argument list")])?;
+        .ok_or_else(|| vec![diagnostic_in(line, source, "expected call argument list")])?;
     let close = matching_close(source, open)
-        .ok_or_else(|| vec![diagnostic(line, open + 1, "expected `)`")])?;
-    if !source[close + 1..].trim().is_empty() {
-        return Err(vec![diagnostic(
+        .ok_or_else(|| vec![diagnostic_in(line, &source[open..], "expected `)`")])?;
+    let trailing = source[close + 1..].trim_start();
+    if !trailing.is_empty() {
+        return Err(vec![diagnostic_in(
             line,
-            close + 2,
+            trailing,
             "unexpected text after call",
         )]);
     }
-    let name = source[..open].trim().to_owned();
+    let name = source[..open].trim();
     if name.is_empty() {
-        return Err(vec![diagnostic(line, 1, "expected call name")]);
+        return Err(vec![diagnostic_in(line, name, "expected call name")]);
     }
-    let args = parse_expression_list(line, &source[open + 1..close])?;
-    Ok((name, args))
+    let args = parse_expression_list_in(line, &source[open + 1..close])?;
+    Ok((name.to_owned(), args))
 }
 
-pub(super) fn parse_target(line: usize, source: &str) -> Result<Target, Vec<Diagnostic>> {
-    let source = source.trim();
-    let span = Span { line, column: 1 };
+pub(super) fn parse_target_in(
+    line: &SourceLine,
+    fragment: &str,
+) -> Result<Target, Vec<Diagnostic>> {
+    let source = fragment.trim();
+    let span = Span {
+        line: line.number,
+        column: source_offset(line, source) + 1,
+    };
     if source.contains('[') {
-        let expression = parse_expression(line, source)?;
+        let expression = parse_expression_in(line, source)?;
         if let ExprKind::Index { object, indices } = expression.kind {
             return Ok(Target {
                 span,
@@ -298,9 +323,9 @@ pub(super) fn parse_target(line: usize, source: &str) -> Result<Target, Vec<Diag
                 },
             });
         }
-        return Err(vec![diagnostic(
+        return Err(vec![diagnostic_in(
             line,
-            1,
+            source,
             "expected an indexed assignment target",
         )]);
     }
@@ -308,7 +333,7 @@ pub(super) fn parse_target(line: usize, source: &str) -> Result<Target, Vec<Diag
         return Ok(Target {
             span,
             kind: TargetKind::Field {
-                object: parse_expression(line, object.trim())?,
+                object: parse_expression_in(line, object.trim())?,
                 name: field.trim().to_owned(),
             },
         });
@@ -318,7 +343,7 @@ pub(super) fn parse_target(line: usize, source: &str) -> Result<Target, Vec<Diag
         return Ok(Target {
             span,
             kind: TargetKind::Field {
-                object: parse_expression(line, words[1])?,
+                object: parse_expression_in(line, words[1])?,
                 name: words[0].to_owned(),
             },
         });
@@ -327,18 +352,31 @@ pub(super) fn parse_target(line: usize, source: &str) -> Result<Target, Vec<Diag
         return Ok(Target {
             span,
             kind: TargetKind::Field {
-                object: parse_expression(line, words[2])?,
+                object: parse_expression_in(line, words[2])?,
                 name: words[0].to_owned(),
             },
         });
     }
-    if source.is_empty() || source.contains(char::is_whitespace) {
-        return Err(vec![diagnostic(line, 1, "invalid assignment target")]);
+    if !is_identifier(source) {
+        return Err(vec![diagnostic_in(
+            line,
+            source,
+            "invalid assignment target",
+        )]);
     }
     Ok(Target {
         span,
         kind: TargetKind::Variable(source.to_owned()),
     })
+}
+
+fn is_identifier(source: &str) -> bool {
+    let mut characters = source.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && characters
+            .all(|character| character.is_alphanumeric() || character == '_' || character == '.')
 }
 
 pub(super) fn find_assignment(source: &str) -> Option<usize> {
@@ -374,4 +412,110 @@ pub(super) fn find_assignment(source: &str) -> Option<usize> {
         }
     }
     None
+}
+
+fn source_offset(source: &SourceLine, fragment: &str) -> usize {
+    let start = source.text.as_ptr() as usize;
+    let offset = (fragment.as_ptr() as usize)
+        .checked_sub(start)
+        .filter(|offset| *offset <= source.text.len() && source.text.is_char_boundary(*offset))
+        .or_else(|| source.text.find(fragment))
+        .unwrap_or(0);
+    source.column - 1 + source.text[..offset].chars().count()
+}
+
+pub(super) fn diagnostic_in(
+    line: &SourceLine,
+    fragment: &str,
+    message: impl Into<String>,
+) -> Diagnostic {
+    diagnostic(line.number, source_offset(line, fragment) + 1, message)
+}
+
+fn shift_expression(expression: &mut Expr, offset: usize) {
+    expression.span.column += offset;
+    match &mut expression.kind {
+        ExprKind::Array(items)
+        | ExprKind::Call {
+            arguments: items, ..
+        } => {
+            for item in items {
+                shift_expression(item, offset);
+            }
+        }
+        ExprKind::Dictionary(entries) => {
+            for (key, value) in entries {
+                shift_expression(key, offset);
+                shift_expression(value, offset);
+            }
+        }
+        ExprKind::Unary { value, .. } | ExprKind::Field { object: value, .. } => {
+            shift_expression(value, offset)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            shift_expression(left, offset);
+            shift_expression(right, offset);
+        }
+        ExprKind::Index { object, indices } => {
+            shift_expression(object, offset);
+            for index in indices {
+                shift_expression(index, offset);
+            }
+        }
+        ExprKind::MethodCall {
+            object, arguments, ..
+        } => {
+            shift_expression(object, offset);
+            for argument in arguments {
+                shift_expression(argument, offset);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn shift_expression_result(
+    mut result: Result<Expr, Vec<Diagnostic>>,
+    offset: usize,
+) -> Result<Expr, Vec<Diagnostic>> {
+    match &mut result {
+        Ok(expression) => shift_expression(expression, offset),
+        Err(diagnostics) => {
+            for diagnostic in diagnostics {
+                diagnostic.span.column += offset;
+            }
+        }
+    }
+    result
+}
+
+pub(super) fn parse_expression_in(
+    source: &SourceLine,
+    fragment: &str,
+) -> Result<Expr, Vec<Diagnostic>> {
+    shift_expression_result(
+        parse_expression(source.number, fragment),
+        source_offset(source, fragment),
+    )
+}
+
+pub(super) fn parse_expression_list_in(
+    source: &SourceLine,
+    fragment: &str,
+) -> Result<Vec<Expr>, Vec<Diagnostic>> {
+    let offset = source_offset(source, fragment);
+    match parse_expression_list(source.number, fragment) {
+        Ok(mut expressions) => {
+            for expression in &mut expressions {
+                shift_expression(expression, offset);
+            }
+            Ok(expressions)
+        }
+        Err(mut diagnostics) => {
+            for diagnostic in &mut diagnostics {
+                diagnostic.span.column += offset;
+            }
+            Err(diagnostics)
+        }
+    }
 }

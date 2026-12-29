@@ -1,5 +1,5 @@
 use crate::syntax::{self, Diagnostic, Span};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Write};
@@ -13,8 +13,8 @@ mod runtime;
 use builtins::*;
 use model::*;
 pub use model::{
-    ArrayValue, ChannelOperation, DictionaryValue, Execution, Host, ObjectReference, ObjectValue,
-    RuntimeError, SelectedOperation, Value,
+    ArrayValue, ChannelOperation, DictionaryValue, Execution, Host, LaunchRequest, ObjectReference,
+    ObjectValue, RuntimeError, SelectedOperation, Value,
 };
 pub use runtime::Interpreter;
 

@@ -2,10 +2,54 @@ use super::*;
 
 pub(super) fn parse_expression(line: usize, source: &str) -> Result<Expr, Vec<Diagnostic>> {
     let tokens = tokenize(line, source)?;
+    // Bound both recursive parsing and the depth of the resulting expression tree.
+    if tokens.len() > 256 {
+        return Err(vec![diagnostic(
+            line,
+            1,
+            "expression exceeds the 256-token limit",
+        )]);
+    }
+    let mut nesting = 0usize;
+    let mut unary = 0usize;
+    for token in &tokens {
+        match &token.kind {
+            TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::LeftBrace => {
+                nesting += 1;
+                if nesting > 16 {
+                    return Err(vec![diagnostic(
+                        line,
+                        token.column,
+                        "expression nesting exceeds 16 levels",
+                    )]);
+                }
+            }
+            TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
+                nesting = nesting.saturating_sub(1)
+            }
+            _ => {}
+        }
+        if matches!(&token.kind, TokenKind::Operator(op) if op == "-")
+            || matches!(&token.kind, TokenKind::Identifier(word) if word.eq_ignore_ascii_case("not") || word == "ليس")
+        {
+            unary += 1;
+            if unary > 16 {
+                return Err(vec![diagnostic(
+                    line,
+                    token.column,
+                    "unary nesting exceeds 16 levels",
+                )]);
+            }
+        } else {
+            unary = 0;
+        }
+    }
     let mut parser = ExprParser {
         tokens,
         at: 0,
         line,
+        end_column: source.chars().count() + 1,
+        stop_at_arrow: false,
     };
     let expression = parser.parse_or()?;
     if let Some(token) = parser.peek() {
@@ -22,6 +66,8 @@ struct ExprParser {
     tokens: Vec<Token>,
     at: usize,
     line: usize,
+    end_column: usize,
+    stop_at_arrow: bool,
 }
 
 impl ExprParser {
@@ -107,7 +153,9 @@ impl ExprParser {
                 Some(BinaryOp::LessEqual)
             } else if self.consume_one_of(&[">"]) {
                 Some(BinaryOp::Greater)
-            } else if self.consume_one_of(&[">=", "=>"]) {
+            } else if self.consume_one_of(&[">="])
+                || (!self.stop_at_arrow && self.consume_one_of(&["=>"]))
+            {
                 Some(BinaryOp::GreaterEqual)
             } else {
                 None
@@ -174,9 +222,13 @@ impl ExprParser {
         self.parse_primary()
     }
     fn parse_primary(&mut self) -> Result<Expr, Vec<Diagnostic>> {
-        let token = self
-            .take()
-            .ok_or_else(|| vec![diagnostic(self.line, 1, "expected expression")])?;
+        let token = self.take().ok_or_else(|| {
+            vec![diagnostic(
+                self.line,
+                self.current_column(),
+                "expected expression",
+            )]
+        })?;
         let span = Span {
             line: self.line,
             column: token.column,
@@ -215,7 +267,10 @@ impl ExprParser {
                 let mut entries = Vec::new();
                 if !self.next_is(&TokenKind::RightBrace) {
                     loop {
+                        let previous = self.stop_at_arrow;
+                        self.stop_at_arrow = true;
                         let key = self.parse_or()?;
+                        self.stop_at_arrow = previous;
                         self.expect_operator(
                             "=>",
                             "expected `=>` between dictionary key and value",
@@ -249,7 +304,7 @@ impl ExprParser {
                 }
                 if self.consume_kind(&TokenKind::LeftParen) {
                     let args = self.parse_arguments_after_open()?;
-                    return Ok(Expr {
+                    return self.parse_postfix(Expr {
                         span,
                         kind: ExprKind::Call {
                             name,
@@ -258,22 +313,10 @@ impl ExprParser {
                     });
                 }
                 if self.consume_kind(&TokenKind::Colon) {
-                    let method = match self.take() {
-                        Some(Token {
-                            kind: TokenKind::Identifier(name),
-                            ..
-                        }) => name,
-                        _ => {
-                            return Err(vec![diagnostic(
-                                self.line,
-                                self.current_column(),
-                                "expected method name",
-                            )]);
-                        }
-                    };
+                    let method = self.take_method_name()?;
                     self.expect(TokenKind::LeftParen, "expected `(` after method name")?;
                     let args = self.parse_arguments_after_open()?;
-                    return Ok(Expr {
+                    return self.parse_postfix(Expr {
                         span,
                         kind: ExprKind::MethodCall {
                             object: Box::new(Expr {
@@ -384,6 +427,23 @@ impl ExprParser {
             _ => Err(vec![diagnostic(self.line, token.column, "expected value")]),
         }
     }
+    fn take_method_name(&mut self) -> Result<String, Vec<Diagnostic>> {
+        match self.peek() {
+            Some(Token {
+                kind: TokenKind::Identifier(name),
+                ..
+            }) => {
+                let name = name.clone();
+                self.at += 1;
+                Ok(name)
+            }
+            _ => Err(vec![diagnostic(
+                self.line,
+                self.current_column(),
+                "expected method name",
+            )]),
+        }
+    }
     fn parse_arguments_after_open(&mut self) -> Result<Vec<Expr>, Vec<Diagnostic>> {
         let mut args = Vec::new();
         if !self.next_is(&TokenKind::RightParen) {
@@ -409,19 +469,7 @@ impl ExprParser {
                     },
                 };
             } else if self.consume_kind(&TokenKind::Colon) {
-                let method = match self.take() {
-                    Some(Token {
-                        kind: TokenKind::Identifier(name),
-                        ..
-                    }) => name,
-                    _ => {
-                        return Err(vec![diagnostic(
-                            self.line,
-                            self.current_column(),
-                            "expected method name",
-                        )]);
-                    }
-                };
+                let method = self.take_method_name()?;
                 self.expect(TokenKind::LeftParen, "expected `(` after method name")?;
                 let arguments = self.parse_arguments_after_open()?;
                 expression = Expr {
@@ -511,10 +559,7 @@ impl ExprParser {
         }
     }
     fn current_column(&self) -> usize {
-        self.peek().map_or_else(
-            || self.tokens.last().map_or(1, |token| token.column + 1),
-            |token| token.column,
-        )
+        self.peek().map_or(self.end_column, |token| token.column)
     }
 }
 

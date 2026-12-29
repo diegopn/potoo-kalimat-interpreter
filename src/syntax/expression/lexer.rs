@@ -22,6 +22,15 @@ pub(super) struct Token {
     pub(super) column: usize,
 }
 
+fn decimal_digit(character: char) -> Option<char> {
+    match character {
+        '0'..='9' => Some(character),
+        '٠'..='٩' => char::from_u32('0' as u32 + character as u32 - '٠' as u32),
+        '۰'..='۹' => char::from_u32('0' as u32 + character as u32 - '۰' as u32),
+        _ => None,
+    }
+}
+
 pub(super) fn tokenize(line: usize, source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
     let mut tokens = Vec::new();
     let mut at = 0;
@@ -129,26 +138,36 @@ pub(super) fn tokenize(line: usize, source: &str) -> Result<Vec<Token>, Vec<Diag
                 }
                 Some(TokenKind::Operator(op))
             }
-            c if c.is_ascii_digit() => {
+            c if decimal_digit(c).is_some() => {
                 let start = at;
-                while at < source.len() {
-                    let byte = source.as_bytes()[at];
-                    if byte.is_ascii_digit()
-                        || (byte == b'.'
-                            && source
-                                .as_bytes()
-                                .get(at + 1)
-                                .is_some_and(u8::is_ascii_digit))
-                    {
-                        at += 1;
-                        column += 1;
-                    } else {
+                while let Some(next) = source[at..].chars().next() {
+                    let is_decimal = matches!(next, '.' | '٫')
+                        && source[at + next.len_utf8()..]
+                            .chars()
+                            .next()
+                            .and_then(decimal_digit)
+                            .is_some();
+                    if decimal_digit(next).is_none() && !is_decimal {
                         break;
                     }
+                    at += next.len_utf8();
+                    column += 1;
                 }
-                let value = source[start..at]
+                let normalized: String = source[start..at]
+                    .chars()
+                    .map(|c| decimal_digit(c).unwrap_or(if c == '٫' { '.' } else { c }))
+                    .collect();
+                let value = normalized
                     .parse::<f64>()
-                    .map_err(|_| vec![diagnostic(line, token_column, "invalid number")])?;
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| {
+                        vec![diagnostic(
+                            line,
+                            token_column,
+                            "invalid or non-finite number",
+                        )]
+                    })?;
                 Some(TokenKind::Number(value))
             }
             '$' => {

@@ -37,6 +37,20 @@ impl<H: Host> Interpreter<H> {
                 let object = self.evaluate(object, frame)?;
                 match object {
                     Value::Object(object) => {
+                        if !object.borrow().fields.contains_key(name) {
+                            return Err(runtime_error_at(
+                                &target.span,
+                                format!("undefined field `{name}`"),
+                            ));
+                        }
+                        if would_create_cycle(&value, &Value::Object(Rc::clone(&object)))
+                            .map_err(|error| runtime_error_at(&target.span, error))?
+                        {
+                            return Err(runtime_error_at(
+                                &target.span,
+                                "cyclic values are not supported",
+                            ));
+                        }
                         object.borrow_mut().fields.insert(name.clone(), value);
                         Ok(())
                     }
