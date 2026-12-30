@@ -3,10 +3,44 @@ use super::*;
 impl Parser {
     pub(super) fn parse_if(&mut self) -> Result<Stmt, Vec<Diagnostic>> {
         let source = self.current().cloned().expect("if header exists");
+        if let Some((header, body)) = inline_if_parts(strip_keyword(&source.text, &["إذا", "if"]))
+            && !body.trim().is_empty()
+        {
+            let condition = parse_expression_in(&source, header.trim())?;
+            let (yes, no) = split_word_top_level(body.trim(), "وإلا")
+                .or_else(|| split_word_top_level(body.trim(), "else"))
+                .map_or((body.trim(), None), |(yes, no)| {
+                    (yes.trim(), Some(no.trim().trim_start_matches(':').trim()))
+                });
+            self.at += 1;
+            let mut parse_inline = |text: &str| {
+                self.lines.insert(
+                    self.at,
+                    SourceLine {
+                        number: source.number,
+                        column: source.column
+                            + source.text[..text.as_ptr() as usize - source.text.as_ptr() as usize]
+                                .chars()
+                                .count(),
+                        text: text.to_owned(),
+                    },
+                );
+                self.parse_statement().map(|statement| vec![statement])
+            };
+            let yes = parse_inline(yes)?;
+            let no = no.map(&mut parse_inline).transpose()?.unwrap_or_default();
+            return Ok(Stmt {
+                span: Self::line_span(&source),
+                kind: StmtKind::If {
+                    branches: vec![(condition, yes)],
+                    otherwise: no,
+                },
+            });
+        }
         let mut branches = Vec::new();
         let mut otherwise = Vec::new();
-        let condition = parse_expression(
-            source.number,
+        let condition = parse_expression_in(
+            &source,
             strip_keyword(&source.text, &["إذا", "if"])
                 .trim()
                 .trim_end_matches(':'),
@@ -17,8 +51,8 @@ impl Parser {
             let lower = line.text.to_lowercase();
             if starts_any(&lower, &["وإلا إذا ", "else if "]) {
                 let line = line.clone();
-                let condition = parse_expression(
-                    line.number,
+                let condition = parse_expression_in(
+                    &line,
                     strip_keyword(&line.text, &["وإلا إذا", "else if"])
                         .trim()
                         .trim_end_matches(':'),
@@ -35,7 +69,7 @@ impl Parser {
         }
         self.consume_terminator(&["تم", "done"], source.number)?;
         Ok(Stmt {
-            span: Self::line_span(source.number),
+            span: Self::line_span(&source),
             kind: StmtKind::If {
                 branches,
                 otherwise,
@@ -63,8 +97,17 @@ impl Parser {
             .trim_end_matches(':')
             .trim();
         let (variable, tail) = split_first_word(header);
+        let tail = tail
+            .trim_start()
+            .strip_prefix('=')
+            .unwrap_or(tail)
+            .trim_start();
         if variable.is_empty() {
-            return Err(vec![diagnostic(source.number, 1, "expected loop variable")]);
+            return Err(vec![diagnostic(
+                source.number,
+                source.column,
+                "expected loop variable",
+            )]);
         }
         let lower = tail.to_lowercase();
         let descending = lower.contains("نزولا إلى") || lower.contains("down to");
@@ -81,7 +124,7 @@ impl Parser {
             .ok_or_else(|| {
                 vec![diagnostic(
                     source.number,
-                    1,
+                    source.column,
                     "expected descending loop bound",
                 )]
             })?
@@ -95,7 +138,13 @@ impl Parser {
                     "to"
                 },
             )
-            .ok_or_else(|| vec![diagnostic(source.number, 1, "expected loop range")])?
+            .ok_or_else(|| {
+                vec![diagnostic(
+                    source.number,
+                    source.column,
+                    "expected loop range",
+                )]
+            })?
         };
         let start_text =
             if descending && starts_any(&start_text.trim().to_lowercase(), &["من ", "from "]) {
@@ -113,16 +162,16 @@ impl Parser {
         )
         .map(|(end, step)| (end, Some(step)))
         .unwrap_or((bounds_tail, None));
-        let start = parse_expression(source.number, start_text.trim())?;
-        let end = parse_expression(source.number, end_text.trim())?;
+        let start = parse_expression_in(&source, start_text.trim())?;
+        let end = parse_expression_in(&source, end_text.trim())?;
         let step = step_text
-            .map(|text| parse_expression(source.number, text.trim()))
+            .map(|text| parse_expression_in(&source, text.trim()))
             .transpose()?;
         self.at += 1;
         let body = self.parse_block(&["تابع", "loop"])?;
         self.consume_terminator(&["تابع", "loop"], source.number)?;
         Ok(Stmt {
-            span: Self::line_span(source.number),
+            span: Self::line_span(&source),
             kind: StmtKind::For {
                 variable: variable.to_owned(),
                 start,
@@ -142,7 +191,7 @@ impl Parser {
             let Some(header) = self.current().cloned() else {
                 return Err(vec![diagnostic(
                     source.number,
-                    1,
+                    source.column,
                     "missing `تم` for select",
                 )]);
             };
@@ -168,7 +217,7 @@ impl Parser {
                 .ok_or_else(|| {
                     vec![diagnostic(
                         header.number,
-                        1,
+                        header.column,
                         "expected select send destination",
                     )]
                 })?;
@@ -176,10 +225,10 @@ impl Parser {
                 let value = if starts_any(&value.to_lowercase(), &["إشارة", "signal"]) {
                     None
                 } else {
-                    Some(parse_expression(header.number, value)?)
+                    Some(parse_expression_in(&header, value)?)
                 };
                 SelectOperation::Send {
-                    channel: parse_expression(header.number, strip_branch_marker(channel.trim()))?,
+                    channel: parse_expression_in(&header, strip_branch_marker(channel.trim()))?,
                     value,
                 }
             } else if starts_any(&lower, &["تسلم ", "receive "]) {
@@ -195,7 +244,7 @@ impl Parser {
                 .ok_or_else(|| {
                     vec![diagnostic(
                         header.number,
-                        1,
+                        header.column,
                         "expected select receive source",
                     )]
                 })?;
@@ -203,16 +252,16 @@ impl Parser {
                 let target = if starts_any(&destination.to_lowercase(), &["إشارة", "signal"]) {
                     None
                 } else {
-                    Some(parse_target(header.number, destination)?)
+                    Some(parse_target_in(&header, destination)?)
                 };
                 SelectOperation::Receive {
-                    channel: parse_expression(header.number, strip_branch_marker(channel.trim()))?,
+                    channel: parse_expression_in(&header, strip_branch_marker(channel.trim()))?,
                     target,
                 }
             } else {
                 return Err(vec![diagnostic(
                     header.number,
-                    1,
+                    header.column,
                     "select branch must send or receive",
                 )]);
             };
@@ -229,19 +278,32 @@ impl Parser {
             branches.push(SelectBranch {
                 operation,
                 body,
-                span: Self::line_span(header.number),
+                span: Self::line_span(&header),
             });
         }
         if branches.is_empty() {
             return Err(vec![diagnostic(
                 source.number,
-                1,
+                source.column,
                 "select requires at least one branch",
             )]);
         }
         Ok(Stmt {
-            span: Self::line_span(source.number),
+            span: Self::line_span(&source),
             kind: StmtKind::Select(branches),
         })
     }
+}
+
+// A method receiver also uses a colon, immediately followed by its method name.
+fn inline_if_parts(source: &str) -> Option<(&str, &str)> {
+    let mut remaining = source;
+    while let Some((_, tail)) = split_once_top_level(remaining, ':') {
+        if tail.chars().next().is_some_and(char::is_whitespace) {
+            let colon = tail.as_ptr() as usize - source.as_ptr() as usize - 1;
+            return Some((&source[..colon], tail));
+        }
+        remaining = tail;
+    }
+    None
 }

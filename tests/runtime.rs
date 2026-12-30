@@ -181,5 +181,13 @@ fn shared_suffix_declaration_keeps_statement_precedence() {
 
     let wait_diagnostic = parse("wait( shared")
         .expect_err("an incomplete wait call should keep its parse diagnostic");
-    assert_eq!(wait_diagnostic[0].to_string(), "1:8: expected `)`");
+    assert_eq!(wait_diagnostic[0].to_string(), "1:13: expected `)`");
+}
+
+#[test]
+fn arabic_commas_and_comments_are_accepted_outside_strings() {
+    let program = parse("-- تعليق\nاطبع \"a،b\"، 5+5 -- نهاية").unwrap();
+    let mut interpreter = Interpreter::new(CaptureHost::default());
+    interpreter.run(&program).unwrap();
+    assert_eq!(interpreter.host().output, ["a،b 10\n"]);
 }

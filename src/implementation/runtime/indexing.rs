@@ -25,6 +25,8 @@ impl<H: Host> Interpreter<H> {
                         .ok_or_else(|| runtime_error_at(&span, "array index is out of range"))?
                 }
                 Value::Dictionary(values) => {
+                    validate_dictionary_key(index)
+                        .map_err(|error| runtime_error_at(&span, error))?;
                     let value = values
                         .borrow()
                         .iter()
@@ -85,6 +87,9 @@ impl<H: Host> Interpreter<H> {
             };
         }
         let last = indices.last().expect("nonempty indices");
+        if would_create_cycle(&value, &current).map_err(|error| runtime_error_at(&span, error))? {
+            return Err(runtime_error_at(&span, "cyclic values are not supported"));
+        }
         match current {
             Value::Array(values) => {
                 let index = require_integer(last.clone(), span)?;
@@ -107,7 +112,9 @@ impl<H: Host> Interpreter<H> {
                 {
                     *stored = value;
                 } else {
-                    values.push((last.clone(), value));
+                    let key = copy_dictionary_key(last)
+                        .map_err(|error| runtime_error_at(&span, error))?;
+                    values.push((key, value));
                 }
                 Ok(())
             }

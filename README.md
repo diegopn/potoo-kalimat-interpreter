@@ -147,7 +147,11 @@ Cargo installs the command in its configured binary directory, usually `~/.cargo
 
 ## Use as a Rust library
 
-Call `parse(source)`, then run the resulting `Program` with `Interpreter::new(host).run(&program)`. `Host` supplies random values and routes graphics, sprites, GUI calls, event registration, channels, file operations, and asynchronous launch. Its default input and output methods use the terminal.
+Call `parse(source)`, then run the resulting `Program` with `Interpreter::new(host).run(&program)`. `Host` supplies random values and routes graphics, sprites, GUI calls, event registration, channels, file operations, and asynchronous launch. Its default input and output methods use the terminal. A single text destination preserves the entire input line, including spaces and an empty line. Multiple destinations retain whitespace-separated input. The default output concatenates values and adds a newline unless the statement ends in `...`. Hosts may implement different presentation. Event registrations are delivered after a successful run or event handler. Hosts that retain registrations must implement `unregister_event` to remove them when registration fails, a new run starts, or the interpreter is dropped. A failed `register_event` must leave the host unchanged.
+
+To execute launched procedures, implement `Host::schedule_launch` and store each `LaunchRequest` in the host. After `run`, `dispatch_event`, or `dispatch_launch` returns successfully, pass a stored request to `Interpreter::dispatch_launch`. The host chooses the order. Arguments are evaluated at the launch statement, and shared values retain their references. The procedure sees the current shared variables, but it cannot access main-program locals that were not declared shared.
+
+Dispatch runs the procedure synchronously to completion. The crate does not suspend procedures, run them in parallel, or provide a channel scheduler. Requests from a failed call or a replaced run cannot be dispatched. A failed dispatch does not roll back changes already made to shared values. The default `schedule_launch` forwards to the older `Host::launch` callback, which cannot retain a dispatchable request. The command-line host does not support launch.
 
 ## License
 
@@ -174,3 +178,7 @@ No Figshare DOI is assigned for this project. Use the repository's [main branch]
 Suggested reference (ABNT NBR 6023:2018):
 
 > NASCIMENTO, Diego Pereira do. *Kalimat Interpreter*. 2026. Programa de computador. Disponível em: https://github.com/diegopn/potoo-kalimat-interpreter/tree/main. Acesso em: 3 dez. 2026.
+
+## Runtime limits
+
+Expressions are limited to 256 tokens and 16 nested delimiters or unary operators. Statement nesting is limited to 16 levels. Array creation checks the sum of dimension products against one million cells per allocation. Dictionary keys are copied by value and may contain up to 64 nested arrays. Assignments that would create cyclic containers are rejected.

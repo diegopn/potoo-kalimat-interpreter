@@ -2,7 +2,7 @@
 
 This document compares the crate's current source-level implementation with the 2025 distribution's bundled `مرجع كلمات.pdf` reference deck and `تعلم كلمات بالأمثلة.pdf` by-example guide. The deck is a legacy baseline, with slides dated 2010–2011; it does not establish full compatibility with the 2025 release. The page references below are PDF page numbers. The distribution is available through the [official Kalimat site](https://kalimat-lang.com/) and described by its [getting-started guide](https://kalimat-lang.com/getting-started.html).
 
-The table records code coverage, not behavioral validation. The allowed verification for this implementation was formatting, locked compilation, and whitespace-diff checking; no Kalimat program was run.
+The table records source-level coverage. Local Rust tests also execute programs for the features listed, including regression cases for input, dictionaries, scopes, limits, and host validation. No differential execution against the official Kalimat runtime was performed.
 
 | Feature | Reference | Crate coverage |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ The table records code coverage, not behavioral validation. The allowed verifica
 | Classes, fields, methods, inheritance | Deck pp. 30–40; guide pp. 2, 4 | Classes, fields, object references, explicit method receivers, declared/implemented methods, base-class lookup, and `is` type checks are implemented. Constructors are absent in the reference, so instances begin with uninitialized fields. |
 | Events and keyboard input | Deck pp. 41–43 | Event declarations are sent to the host. `Interpreter::dispatch_event` invokes the registered procedure with host-supplied arguments. Event delivery, key translation, and mouse payloads remain host responsibilities. |
 | GUI | Deck pp. 48–57 | Widget creation and method calls are routed through the generic host callback. No GUI toolkit, event loop, or visual environment is implemented in the crate. |
-| Cooperative launch and CSP channels | Deck pp. 44–47 | Launch, channel creation, send/receive, and `select` are represented as host operations. The host owns scheduling and rendezvous semantics; the crate does not provide a parallel scheduler. |
+| Cooperative launch and CSP channels | Deck pp. 44–47 | `Host::schedule_launch` receives a request that can be dispatched synchronously on the originating interpreter after a successful call. Shared variables remain available. The host chooses dispatch order and implements channel operations; the crate does not suspend procedures or provide a scheduler. The legacy `Host::launch` callback receives only the name and arguments. |
 | Files | Guide pp. 5–6 | File creation/open/append calls, file methods, and `print in`/`read from` operations route through host callbacks. A host must provide the file-handle behavior. |
 | Units | Guide p. 6 | `using` loads a file through `Host::load_unit`; unit definitions and simple global assignments are merged before the main program runs. Unit names remain unused, as the guide says. The command-line loader resolves files beside the main source file. |
 
@@ -33,4 +33,4 @@ The table records code coverage, not behavioral validation. The allowed verifica
 - The official site and FAQ advertise C FFI, but the available language PDFs do not define its callable syntax or ABI contract. This crate does not implement or claim FFI compatibility.
 - Lambda, destructuring, and parser-generator features are not defined by the bundled PDFs. They are outside this baseline and are not claimed.
 
-The old creator article is retained only as historical context in the README. It is not treated as authority for current release behavior.
+The historical creator article shows a different argument order for Arabic slicing functions. It is retained only as historical context in the README. It is not treated as authority for current release behavior.

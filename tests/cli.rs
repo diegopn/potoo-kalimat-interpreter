@@ -90,3 +90,45 @@ fn cli_rejects_malformed_source_with_useful_diagnostic() {
         "missing useful diagnostic: {stderr}"
     );
 }
+
+#[test]
+fn cli_preserves_text_input_and_concatenates_output_values() {
+    assert_output(
+        &run_source(
+            "read value\nprint \"[\", value, \"]\"",
+            &[],
+            Some("أحمد علي\n".as_bytes()),
+        ),
+        "[أحمد علي]\n".as_bytes(),
+    );
+    assert_output(
+        &run_source("read value\nprint \"[\", value, \"]\"", &[], Some(b"\n")),
+        b"[]\n",
+    );
+    assert!(!run_source("read value", &[], Some(b"")).status.success());
+    assert_output(
+        &run_source("read #value\nprint value", &[], Some(b" 42 \n")),
+        b"42\n",
+    );
+    assert_output(
+        &run_source("print \"a\", \" \", \"b\"...", &[], None),
+        b"a b",
+    );
+}
+
+#[test]
+fn deep_expressions_and_blocks_fail_without_aborting_the_process() {
+    for source in [
+        format!("print {}1{}", "(".repeat(10_000), ")".repeat(10_000)),
+        format!("print {}1", "- ".repeat(10_000)),
+        format!(
+            "{}print 1\n{}",
+            "while true\n".repeat(1000),
+            "loop\n".repeat(1000)
+        ),
+    ] {
+        let output = run_source(&source, &[], None);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("exceeds"));
+    }
+}

@@ -20,7 +20,7 @@ impl<H: Host> Interpreter<H> {
                 let mut values = Vec::with_capacity(entries.len());
                 for (key_expression, value_expression) in entries {
                     let key = self.evaluate(key_expression, frame)?;
-                    validate_dictionary_key(&key)
+                    let key = copy_dictionary_key(&key)
                         .map_err(|error| runtime_error_at(&key_expression.span, error))?;
                     let value = self.evaluate(value_expression, frame)?;
                     values.push((key, value));
@@ -206,6 +206,15 @@ impl<H: Host> Interpreter<H> {
         if let Value::Object(object) = &receiver {
             let class_name = object.borrow().class_name.clone();
             if let Some(method) = self.find_method(&class_name, name).cloned() {
+                if let Some(signature) = self.find_method_signature(&class_name, name)
+                    && (signature.parameters.len() != method.parameters.len()
+                        || signature.returns_value != method.returns_value)
+                {
+                    return Err(runtime_error_at(
+                        &method.span,
+                        format!("method {name} does not match its declared signature"),
+                    ));
+                }
                 if method.parameters.len() != arguments.len() {
                     return Err(runtime_error_at(
                         &span,

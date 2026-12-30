@@ -2,9 +2,26 @@ use super::*;
 
 impl Parser {
     pub(super) fn parse_statement(&mut self) -> Result<Stmt, Vec<Diagnostic>> {
+        if self.statement_depth >= 16 {
+            let (line, column) = self
+                .current()
+                .map_or((1, 1), |line| (line.number, line.column));
+            return Err(vec![diagnostic(
+                line,
+                column,
+                "statement nesting exceeds 16 levels",
+            )]);
+        }
+        self.statement_depth += 1;
+        let result = self.parse_statement_inner();
+        self.statement_depth -= 1;
+        result
+    }
+
+    fn parse_statement_inner(&mut self) -> Result<Stmt, Vec<Diagnostic>> {
         let source = self.current().cloned().expect("statement exists");
         let lower = source.text.to_lowercase();
-        let span = Self::line_span(source.number);
+        let span = Self::line_span(&source);
 
         if let Some(statement) = self.parse_control_statement(&source, &lower)? {
             return Ok(statement);
@@ -33,12 +50,12 @@ impl Parser {
         if starts_any(lower, &["كرر مادام ", "while "]) {
             let condition_source = strip_keyword(&source.text, &["كرر مادام", "while"]);
             let condition =
-                parse_expression(source.number, condition_source.trim().trim_end_matches(':'))?;
+                parse_expression_in(source, condition_source.trim().trim_end_matches(':'))?;
             self.at += 1;
             let body = self.parse_block(&["تابع", "loop"])?;
             self.consume_terminator(&["تابع", "loop"], source.number)?;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::While { condition, body },
             }));
         }
@@ -47,7 +64,7 @@ impl Parser {
             let body = self.parse_block(&["تابع", "loop"])?;
             self.consume_terminator(&["تابع", "loop"], source.number)?;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Loop { body },
             }));
         }
@@ -63,7 +80,7 @@ impl Parser {
                 .to_owned();
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Goto(name),
             }));
         }
@@ -74,7 +91,7 @@ impl Parser {
                 .to_owned();
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Label(name),
             }));
         }
@@ -85,11 +102,11 @@ impl Parser {
             let value = if tail.is_empty() {
                 None
             } else {
-                Some(parse_expression(source.number, tail)?)
+                Some(parse_expression_in(source, tail)?)
             };
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Return(value),
             }));
         }
@@ -103,10 +120,10 @@ impl Parser {
     ) -> Result<Option<Stmt>, Vec<Diagnostic>> {
         if starts_any(lower, &["شغل ", "launch "]) {
             let call_text = strip_keyword(&source.text, &["شغل", "launch"]);
-            let (name, arguments) = parse_call_expression(source.number, call_text.trim())?;
+            let (name, arguments) = parse_call_expression(source, call_text.trim())?;
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Launch { name, arguments },
             }));
         }
@@ -120,17 +137,23 @@ impl Parser {
                     "إلى"
                 },
             )
-            .ok_or_else(|| vec![diagnostic(source.number, 1, "expected channel destination")])?;
+            .ok_or_else(|| {
+                vec![diagnostic(
+                    source.number,
+                    source.column,
+                    "expected channel destination",
+                )]
+            })?;
             let value = value.trim();
             let value = if starts_any(&value.to_lowercase(), &["إشارة", "signal"]) {
                 None
             } else {
-                Some(parse_expression(source.number, value)?)
+                Some(parse_expression_in(source, value)?)
             };
-            let channel = parse_expression(source.number, channel.trim().trim_end_matches(':'))?;
+            let channel = parse_expression_in(source, channel.trim().trim_end_matches(':'))?;
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Send { channel, value },
             }));
         }
@@ -144,17 +167,23 @@ impl Parser {
                     "من"
                 },
             )
-            .ok_or_else(|| vec![diagnostic(source.number, 1, "expected channel source")])?;
+            .ok_or_else(|| {
+                vec![diagnostic(
+                    source.number,
+                    source.column,
+                    "expected channel source",
+                )]
+            })?;
             let destination = destination.trim();
             let target = if starts_any(&destination.to_lowercase(), &["إشارة", "signal"]) {
                 None
             } else {
-                Some(parse_target(source.number, destination)?)
+                Some(parse_target_in(source, destination)?)
             };
-            let channel = parse_expression(source.number, channel.trim().trim_end_matches(':'))?;
+            let channel = parse_expression_in(source, channel.trim().trim_end_matches(':'))?;
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Receive { channel, target },
             }));
         }
@@ -171,13 +200,13 @@ impl Parser {
             .ok_or_else(|| {
                 vec![diagnostic(
                     source.number,
-                    1,
+                    source.column,
                     "expected event handler procedure",
                 )]
             })?;
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::RegisterEvent {
                     event: event.trim().to_owned(),
                     procedure: procedure.trim().to_owned(),
@@ -186,10 +215,10 @@ impl Parser {
         }
         if starts_any(lower, &["وكل إلى ", "delegate to "]) {
             let call_text = strip_keyword(&source.text, &["وكل إلى", "delegate to"]);
-            let (name, arguments) = parse_call_expression(source.number, call_text.trim())?;
+            let (name, arguments) = parse_call_expression(source, call_text.trim())?;
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::TailCall { name, arguments },
             }));
         }
@@ -199,20 +228,20 @@ impl Parser {
                 .to_owned();
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Shared(name),
             }));
         }
         if starts_any(lower, &["باستخدام ", "using "]) {
             let tail = strip_keyword(&source.text, &["باستخدام", "using"]).trim();
             let name = if starts_with_quote(tail) {
-                parse_string_literal(source.number, tail)?
+                parse_string_literal(source, tail)?
             } else {
                 tail.to_owned()
             };
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::UseUnit(name),
             }));
         }
@@ -226,14 +255,19 @@ impl Parser {
     ) -> Result<Option<Stmt>, Vec<Diagnostic>> {
         if starts_any(lower, &["اطبع في ", "print in "]) {
             let tail = strip_keyword(&source.text, &["اطبع في", "print in"]);
-            let (file, values) = split_once_top_level(tail, ':')
-                .ok_or_else(|| vec![diagnostic(source.number, 1, "expected `:` after file")])?;
-            let file = parse_expression(source.number, file.trim())?;
+            let (file, values) = split_once_top_level(tail, ':').ok_or_else(|| {
+                vec![diagnostic(
+                    source.number,
+                    source.column,
+                    "expected `:` after file",
+                )]
+            })?;
+            let file = parse_expression_in(source, file.trim())?;
             let (values, newline) = strip_ellipsis(values.trim());
-            let values = parse_expression_list(source.number, values)?;
+            let values = parse_expression_list_in(source, values)?;
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::PrintFile {
                     file,
                     values,
@@ -244,25 +278,30 @@ impl Parser {
         if starts_any(lower, &["اطبع ", "print "]) || lower == "اطبع" || lower == "print" {
             let tail = strip_keyword(&source.text, &["اطبع", "print"]);
             let (tail, newline) = strip_ellipsis(tail.trim());
-            let values = parse_expression_list(source.number, tail)?;
+            let values = parse_expression_list_in(source, tail)?;
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Print { values, newline },
             }));
         }
         if starts_any(lower, &["اقرأ من ", "read from "]) {
             let tail = strip_keyword(&source.text, &["اقرأ من", "read from"]);
-            let (file, destinations) = split_once_top_level(tail, ':')
-                .ok_or_else(|| vec![diagnostic(source.number, 1, "expected `:` after file")])?;
-            let file = parse_expression(source.number, file.trim())?;
+            let (file, destinations) = split_once_top_level(tail, ':').ok_or_else(|| {
+                vec![diagnostic(
+                    source.number,
+                    source.column,
+                    "expected `:` after file",
+                )]
+            })?;
+            let file = parse_expression_in(source, file.trim())?;
             let targets = split_top_level(destinations, ',')
                 .into_iter()
-                .map(|item| parse_target(source.number, item.trim()))
+                .map(|item| parse_target_in(source, item.trim()))
                 .collect::<Result<Vec<_>, _>>()?;
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::ReadFile { file, targets },
             }));
         }
@@ -273,35 +312,35 @@ impl Parser {
             let mut targets = Vec::new();
             let mut index = 0;
             if let Some(first) = parts.first().filter(|part| starts_with_quote(part.trim())) {
-                prompt = Some(parse_expression(source.number, first.trim())?);
+                prompt = Some(parse_expression_in(source, first.trim())?);
                 index = 1;
             }
             for destination in &parts[index..] {
                 let destination = destination.trim();
                 let numeric = destination.starts_with('#');
                 targets.push((
-                    parse_target(source.number, destination.trim_start_matches('#').trim())?,
+                    parse_target_in(source, destination.trim_start_matches('#').trim())?,
                     numeric,
                 ));
             }
             if targets.is_empty() {
                 return Err(vec![diagnostic(
                     source.number,
-                    1,
+                    source.column,
                     "read expects at least one destination",
                 )]);
             }
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Read { prompt, targets },
             }));
         }
         if starts_any(lower, &["انتظر(", "wait("]) {
-            let expression = parse_expression(source.number, &source.text)?;
+            let expression = parse_expression_in(source, &source.text)?;
             self.at += 1;
             return Ok(Some(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(source),
                 kind: StmtKind::Expression(expression),
             }));
         }
@@ -327,15 +366,15 @@ impl Parser {
             });
         }
         if let Some(equals) = find_assignment(source.text.as_str()) {
-            let target = parse_target(source.number, source.text[..equals].trim())?;
-            let value = parse_expression(source.number, source.text[equals + 1..].trim())?;
+            let target = parse_target_in(source, source.text[..equals].trim())?;
+            let value = parse_expression_in(source, source.text[equals + 1..].trim())?;
             self.at += 1;
             return Ok(Stmt {
                 span,
                 kind: StmtKind::Assign { target, value },
             });
         }
-        let expression = parse_expression(source.number, &source.text)?;
+        let expression = parse_expression_in(source, &source.text)?;
         self.at += 1;
         Ok(Stmt {
             span,
@@ -356,38 +395,48 @@ impl Parser {
                     "في"
                 },
             )
-            .ok_or_else(|| vec![diagnostic(source.number, 1, "expected sprite location")])?;
-            let location = location.trim();
-            let open = location
-                .find('(')
-                .ok_or_else(|| vec![diagnostic(source.number, 1, "expected sprite coordinates")])?;
-            let close = matching_close(location, open).ok_or_else(|| {
+            .ok_or_else(|| {
                 vec![diagnostic(
                     source.number,
-                    open + 1,
+                    source.column,
+                    "expected sprite location",
+                )]
+            })?;
+            let location = location.trim();
+            let open = location.find('(').ok_or_else(|| {
+                vec![diagnostic(
+                    source.number,
+                    source.column,
+                    "expected sprite coordinates",
+                )]
+            })?;
+            let close = matching_close(location, open).ok_or_else(|| {
+                vec![diagnostic_in(
+                    &source,
+                    &location[open..],
                     "expected `)` after sprite coordinates",
                 )]
             })?;
             if !location[..open].trim().is_empty() || !location[close + 1..].trim().is_empty() {
                 return Err(vec![diagnostic(
                     source.number,
-                    1,
+                    source.column,
                     "unexpected text in sprite placement",
                 )]);
             }
-            let mut arguments = vec![Some(parse_expression(source.number, sprite.trim())?)];
-            let coordinates = parse_expression_list(source.number, &location[open + 1..close])?;
+            let mut arguments = vec![Some(parse_expression_in(&source, sprite.trim())?)];
+            let coordinates = parse_expression_list_in(&source, &location[open + 1..close])?;
             if coordinates.len() != 2 {
-                return Err(vec![diagnostic(
-                    source.number,
-                    open + 1,
+                return Err(vec![diagnostic_in(
+                    &source,
+                    &location[open..],
                     "sprite location expects two coordinates",
                 )]);
             }
             arguments.extend(coordinates.into_iter().map(Some));
             self.at += 1;
             return Ok(Stmt {
-                span: Self::line_span(source.number),
+                span: Self::line_span(&source),
                 kind: StmtKind::Graphics {
                     command: "draw_sprite".to_owned(),
                     arguments,
@@ -397,19 +446,19 @@ impl Parser {
         let open = source.text.find('(').ok_or_else(|| {
             vec![diagnostic(
                 source.number,
-                1,
+                source.column,
                 "expected `(` in graphics command",
             )]
         })?;
         let command = source.text[..open].trim().to_owned();
         let close = matching_close(&source.text, open).ok_or_else(|| {
-            vec![diagnostic(
-                source.number,
-                open + 1,
+            vec![diagnostic_in(
+                &source,
+                &source.text[open..],
                 "expected `)` in graphics command",
             )]
         })?;
-        let mut arguments = parse_expression_list(source.number, &source.text[open + 1..close])?
+        let mut arguments = parse_expression_list_in(&source, &source.text[open + 1..close])?
             .into_iter()
             .map(Some)
             .collect::<Vec<_>>();
@@ -423,36 +472,32 @@ impl Parser {
             tail = tail
                 .strip_prefix('-')
                 .ok_or_else(|| {
-                    vec![diagnostic(
-                        source.number,
-                        close + 2,
+                    vec![diagnostic_in(
+                        &source,
+                        tail,
                         "expected second point after `-`",
                     )]
                 })?
                 .trim();
-            let second_open = tail.find('(').ok_or_else(|| {
-                vec![diagnostic(
-                    source.number,
-                    close + 2,
-                    "expected second point",
-                )]
-            })?;
+            let second_open = tail
+                .find('(')
+                .ok_or_else(|| vec![diagnostic_in(&source, tail, "expected second point")])?;
             if !tail[..second_open].trim().is_empty() {
-                return Err(vec![diagnostic(
-                    source.number,
-                    close + 2,
+                return Err(vec![diagnostic_in(
+                    &source,
+                    tail,
                     "unexpected text before second point",
                 )]);
             }
             let second_close = matching_close(tail, second_open).ok_or_else(|| {
-                vec![diagnostic(
-                    source.number,
-                    close + second_open + 2,
+                vec![diagnostic_in(
+                    &source,
+                    &tail[second_open..],
                     "expected `)` after second point",
                 )]
             })?;
             arguments.extend(
-                parse_expression_list(source.number, &tail[second_open + 1..second_close])?
+                parse_expression_list_in(&source, &tail[second_open + 1..second_close])?
                     .into_iter()
                     .map(Some),
             );
@@ -460,9 +505,9 @@ impl Parser {
         }
         if !tail.is_empty() {
             let tail = tail.strip_prefix(',').ok_or_else(|| {
-                vec![diagnostic(
-                    source.number,
-                    source.text.len() - tail.len() + 1,
+                vec![diagnostic_in(
+                    &source,
+                    tail,
                     "expected comma before graphics options",
                 )]
             })?;
@@ -471,13 +516,13 @@ impl Parser {
                 arguments.push(if option.is_empty() {
                     None
                 } else {
-                    Some(parse_expression(source.number, option)?)
+                    Some(parse_expression_in(&source, option)?)
                 });
             }
         }
         self.at += 1;
         Ok(Stmt {
-            span: Self::line_span(source.number),
+            span: Self::line_span(&source),
             kind: StmtKind::Graphics { command, arguments },
         })
     }

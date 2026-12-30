@@ -138,6 +138,26 @@ pub struct Execution {
     pub steps: u64,
 }
 
+/// A request that the host may dispatch on the originating interpreter after the current call succeeds.
+#[derive(Debug)]
+pub struct LaunchRequest {
+    pub(super) procedure: String,
+    pub(super) arguments: Vec<Value>,
+    pub(super) span: Span,
+    pub(super) run: Rc<()>,
+    pub(super) turn: Rc<Cell<bool>>,
+}
+
+impl LaunchRequest {
+    pub fn procedure(&self) -> &str {
+        &self.procedure
+    }
+
+    pub fn arguments(&self) -> &[Value] {
+        &self.arguments
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ChannelOperation {
     Send {
@@ -187,10 +207,7 @@ pub trait Host {
     }
     fn write_output(&mut self, values: &[Value], newline: bool) -> Result<(), String> {
         let mut output = io::stdout().lock();
-        for (index, value) in values.iter().enumerate() {
-            if index > 0 {
-                write!(output, " ").map_err(|error| error.to_string())?;
-            }
+        for value in values {
             write!(output, "{value}").map_err(|error| error.to_string())?;
         }
         if newline {
@@ -206,9 +223,24 @@ pub trait Host {
             io::stdout().flush().map_err(|error| error.to_string())?;
         }
         let mut line = String::new();
-        io::stdin()
+        let count = io::stdin()
             .read_line(&mut line)
             .map_err(|error| error.to_string())?;
+        if count == 0 {
+            return Err("standard input is closed".to_owned());
+        }
+        let line = line.trim_end_matches(['\n', '\r']);
+        if numeric.len() == 1 {
+            if numeric[0] {
+                return line
+                    .trim()
+                    .parse::<f64>()
+                    .map(Value::Number)
+                    .map(|value| vec![value])
+                    .map_err(|error| error.to_string());
+            }
+            return Ok(vec![Value::String(line.to_owned())]);
+        }
         let pieces: Vec<_> = line
             .trim_end_matches(['\n', '\r'])
             .split_whitespace()
@@ -248,17 +280,26 @@ pub trait Host {
             Err(error) => Err(error.to_string()),
         }
     }
+    /// Queue a request for later dispatch. An error must leave the host unchanged.
+    /// The default forwards to the older launch callback.
+    fn schedule_launch(&mut self, request: LaunchRequest) -> Result<(), String> {
+        self.launch(&request.procedure, request.arguments)
+    }
+    /// Legacy callback for hosts that only observe launch requests.
     fn launch(&mut self, procedure: &str, arguments: Vec<Value>) -> Result<(), String> {
         let _ = arguments;
         Err(format!(
             "asynchronous procedure launch `{procedure}` is not supported by the host"
         ))
     }
+    /// Register or replace an event handler. An error must leave the host unchanged.
     fn register_event(&mut self, event: &str, procedure: &str) -> Result<(), String> {
         Err(format!(
             "event registration `{event}` -> `{procedure}` is not supported by the host"
         ))
     }
+    /// Remove a previously registered event. Hosts that retain registrations must override this.
+    fn unregister_event(&mut self, _event: &str) {}
     fn create_channel(&mut self) -> Result<u64, String> {
         Err("channels are not supported by the host".to_owned())
     }

@@ -13,6 +13,7 @@ use helpers::*;
 #[derive(Clone, Debug)]
 struct SourceLine {
     number: usize,
+    column: usize,
     text: String,
 }
 
@@ -52,6 +53,7 @@ mod whitespace_tests {
 struct Parser {
     lines: Vec<SourceLine>,
     at: usize,
+    statement_depth: usize,
     main: Vec<Stmt>,
     procedures: HashMap<String, Procedure>,
     functions: HashMap<String, Procedure>,
@@ -68,9 +70,13 @@ impl Parser {
             .lines()
             .enumerate()
             .filter_map(|(index, line)| {
-                let trimmed = trim_source_line(line);
+                let trimmed = trim_source_line(strip_line_comment(line));
                 (!trimmed.is_empty()).then(|| SourceLine {
                     number: index + 1,
+                    column: line[..(trimmed.as_ptr() as usize - line.as_ptr() as usize)]
+                        .chars()
+                        .count()
+                        + 1,
                     text: trimmed.to_owned(),
                 })
             })
@@ -78,6 +84,7 @@ impl Parser {
         Self {
             lines,
             at: 0,
+            statement_depth: 0,
             main: Vec::new(),
             procedures: HashMap::new(),
             functions: HashMap::new(),
@@ -97,24 +104,24 @@ impl Parser {
                 if self.functions.contains_key(&name) {
                     return Err(vec![diagnostic(
                         line.number,
-                        1,
+                        line.column,
                         format!("duplicate definition `{name}`"),
                     )]);
                 }
-                insert_unique(&mut self.procedures, name, procedure, line.number)?;
+                insert_unique(&mut self.procedures, name, procedure, &line)?;
             } else if starts_any(&lower, &["دالة ", "func "]) {
                 let (name, function) = self.parse_procedure(true)?;
                 if self.procedures.contains_key(&name) {
                     return Err(vec![diagnostic(
                         line.number,
-                        1,
+                        line.column,
                         format!("duplicate definition `{name}`"),
                     )]);
                 }
-                insert_unique(&mut self.functions, name, function, line.number)?;
+                insert_unique(&mut self.functions, name, function, &line)?;
             } else if starts_any(&lower, &["فصيلة ", "class "]) {
                 let (name, class) = self.parse_class()?;
-                insert_unique(&mut self.classes, name, class, line.number)?;
+                insert_unique(&mut self.classes, name, class, &line)?;
             } else if starts_any(&lower, &["استجابة ", "رد ", "response ", "reply "]) {
                 let method = self.parse_method()?;
                 if self.methods.iter().any(|existing| {
@@ -122,7 +129,7 @@ impl Parser {
                 }) {
                     return Err(vec![diagnostic(
                         method.span.line,
-                        1,
+                        method.span.column,
                         format!("duplicate method `{}`", method.name),
                     )]);
                 }
@@ -141,6 +148,8 @@ impl Parser {
                 }
             }
         }
+        blocks::validate_labels(&self.main)?;
+        blocks::validate_labels(&self.unit_globals)?;
         Ok(ParsedProgram {
             main: Arc::new(self.main),
             unit_globals: Arc::new(self.unit_globals),
@@ -156,8 +165,11 @@ impl Parser {
         self.lines.get(self.at)
     }
 
-    fn line_span(line: usize) -> Span {
-        Span { line, column: 1 }
+    fn line_span(line: &SourceLine) -> Span {
+        Span {
+            line: line.number,
+            column: line.column,
+        }
     }
 }
 
@@ -194,4 +206,25 @@ pub(super) fn matching_delimiter(
         }
     }
     None
+}
+
+fn strip_line_comment(source: &str) -> &str {
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, ch) in source.char_indices() {
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == active {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if source[index..].starts_with("--") {
+            return &source[..index];
+        }
+    }
+    source
 }

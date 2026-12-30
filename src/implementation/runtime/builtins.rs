@@ -82,7 +82,7 @@ impl<H: Host> Interpreter<H> {
             "length" | "first" | "last" | "mid" | "starts_with" | "ends_with" | "contains"
             | "split" | "trim" | "replace" | "to_number" | "number" | "to_string" | "type"
             | "constant" => Self::call_text_builtin(&call, &canonical),
-            "array" | "multi_array" => Self::call_array_builtin(&call, &canonical),
+            "array" | "multi_array" => self.call_array_builtin(&call, &canonical),
             "random" | "wait" | "channel" | "draw_line" | "file_create" | "file_open"
             | "file_append" | "file_close" | "file_eof" | "clear_screen" | "clear_text"
             | "set_cursor" | "draw_point" | "draw_rectangle" | "draw_circle" | "load_sprite"
@@ -123,6 +123,12 @@ impl<H: Host> Interpreter<H> {
             }
             _ => None,
         };
+        if matches!(result, Some(Value::Number(number)) if !number.is_finite()) {
+            return Err(runtime_error_at(
+                &call.span,
+                format!("`{canonical}` is outside its finite domain"),
+            ));
+        }
         Ok(result)
     }
 
@@ -209,14 +215,16 @@ impl<H: Host> Interpreter<H> {
             }
             "to_number" | "number" => {
                 call.arity(1, 1)?;
-                Some(Value::Number(call.text(0)?.trim().parse::<f64>().map_err(
-                    |error| {
-                        runtime_error_at(
-                            &call.span,
-                            format!("cannot convert text to number: {error}"),
-                        )
-                    },
-                )?))
+                let number = call.text(0)?.trim().parse::<f64>().map_err(|error| {
+                    runtime_error_at(
+                        &call.span,
+                        format!("cannot convert text to number: {error}"),
+                    )
+                })?;
+                if !number.is_finite() {
+                    return Err(runtime_error_at(&call.span, "number is not finite"));
+                }
+                Some(Value::Number(number))
             }
             "to_string" => {
                 call.arity(1, 1)?;
@@ -239,6 +247,7 @@ impl<H: Host> Interpreter<H> {
     }
 
     fn call_array_builtin(
+        &mut self,
         call: &BuiltinCall<'_>,
         canonical: &str,
     ) -> Result<Option<Value>, RuntimeError> {
@@ -250,27 +259,33 @@ impl<H: Host> Interpreter<H> {
                         .map_err(|_| {
                             runtime_error_at(&call.span, "array length cannot be negative")
                         })?;
-                Some(Value::Array(Rc::new(RefCell::new(
-                    vec![Value::Uninitialized; length],
-                ))))
+                Some(self.array_memory.allocate(&[length], call.span)?)
             }
             "multi_array" => {
                 call.arity(1, 1)?;
                 let dimensions = match call.argument(0)? {
-                    Value::Array(values) => values
-                        .borrow()
-                        .iter()
-                        .map(|value| {
-                            require_integer(value.clone(), call.span).and_then(|dimension| {
-                                usize::try_from(dimension).map_err(|_| {
-                                    runtime_error_at(
-                                        &call.span,
-                                        "array dimension cannot be negative",
-                                    )
+                    Value::Array(values) => {
+                        let values = values.borrow();
+                        if values.len() > 16 {
+                            return Err(runtime_error_at(
+                                &call.span,
+                                "array dimensions exceed 16 levels",
+                            ));
+                        }
+                        values
+                            .iter()
+                            .map(|value| {
+                                require_integer(value.clone(), call.span).and_then(|dimension| {
+                                    usize::try_from(dimension).map_err(|_| {
+                                        runtime_error_at(
+                                            &call.span,
+                                            "array dimension cannot be negative",
+                                        )
+                                    })
                                 })
                             })
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
+                            .collect::<Result<Vec<_>, _>>()?
+                    }
                     _ => {
                         return Err(runtime_error_at(
                             &call.span,
@@ -278,7 +293,7 @@ impl<H: Host> Interpreter<H> {
                         ));
                     }
                 };
-                Some(make_multidimensional_array(&dimensions))
+                Some(self.array_memory.allocate(&dimensions, call.span)?)
             }
             _ => None,
         };
@@ -290,6 +305,7 @@ impl<H: Host> Interpreter<H> {
         call: &BuiltinCall<'_>,
         canonical: &str,
     ) -> Result<Option<Value>, RuntimeError> {
+        validate_graphics_arguments(canonical, call.arguments, call.span)?;
         let result = match canonical {
             "random" => {
                 call.arity(1, 1)?;

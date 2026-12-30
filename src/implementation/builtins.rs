@@ -89,28 +89,131 @@ pub(super) fn require_integer(value: Value, span: Span) -> Result<i64, RuntimeEr
 
 pub(super) fn coerce_number(value: Value) -> Result<Value, String> {
     match value {
-        Value::Number(_) => Ok(value),
+        Value::Number(number) if number.is_finite() => Ok(value),
+        Value::Number(_) => Err("number is not finite".to_owned()),
         Value::String(text) => text
             .trim()
             .parse::<f64>()
-            .map(Value::Number)
-            .map_err(|error| format!("input is not numeric: {error}")),
+            .map_err(|error| format!("input is not numeric: {error}"))
+            .and_then(|number| {
+                if number.is_finite() {
+                    Ok(Value::Number(number))
+                } else {
+                    Err("number is not finite".to_owned())
+                }
+            }),
         other => Err(format!("cannot convert {} to a number", other.kind_name())),
     }
 }
 
-pub(super) fn make_multidimensional_array(dimensions: &[usize]) -> Value {
-    let length = dimensions.first().copied().unwrap_or(0);
-    let items = (0..length)
-        .map(|_| {
-            if dimensions.len() <= 1 {
-                Value::Uninitialized
-            } else {
-                make_multidimensional_array(&dimensions[1..])
+const ARRAY_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+const ARRAY_NODE_BYTES: usize = std::mem::size_of::<RefCell<Vec<Value>>>()
+    + 4 * std::mem::size_of::<usize>()
+    + std::mem::size_of::<(std::rc::Weak<RefCell<Vec<Value>>>, usize)>();
+
+pub(super) struct ArrayMemory {
+    allocations: Vec<(std::rc::Weak<RefCell<Vec<Value>>>, usize)>,
+    used: usize,
+    limit: usize,
+}
+
+impl Default for ArrayMemory {
+    fn default() -> Self {
+        Self {
+            allocations: Vec::new(),
+            used: 0,
+            limit: ARRAY_MEMORY_LIMIT,
+        }
+    }
+}
+
+impl ArrayMemory {
+    pub(super) fn allocate(
+        &mut self,
+        dimensions: &[usize],
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let error = || runtime_error_at(&span, "array exceeds the memory limit");
+        if dimensions.len() > 16 {
+            return Err(runtime_error_at(&span, "array dimensions exceed 16 levels"));
+        }
+        let mut width = 1usize;
+        let mut nodes = 0usize;
+        let mut cells = 0usize;
+        for dimension in dimensions {
+            nodes = nodes.checked_add(width).ok_or_else(error)?;
+            width = width.checked_mul(*dimension).ok_or_else(error)?;
+            cells = cells.checked_add(width).ok_or_else(error)?;
+        }
+        nodes = nodes.max(1);
+        if cells > 1_000_000 {
+            return Err(runtime_error_at(
+                &span,
+                "array exceeds the one-million-cell limit",
+            ));
+        }
+        let required = nodes
+            .checked_mul(ARRAY_NODE_BYTES)
+            .and_then(|bytes| {
+                cells
+                    .checked_mul(std::mem::size_of::<Value>())
+                    .and_then(|cells| bytes.checked_add(cells))
+            })
+            .ok_or_else(error)?;
+        if self
+            .used
+            .checked_add(required)
+            .is_none_or(|bytes| bytes > self.limit)
+        {
+            // Weak references keep aliases and host-held values charged until their last owner drops them.
+            self.allocations.retain(|(allocation, bytes)| {
+                if allocation.strong_count() == 0 {
+                    self.used -= *bytes;
+                    false
+                } else {
+                    true
+                }
+            });
+            if self
+                .used
+                .checked_add(required)
+                .is_none_or(|bytes| bytes > self.limit)
+            {
+                return Err(error());
             }
-        })
-        .collect();
-    Value::Array(Rc::new(RefCell::new(items)))
+        }
+        self.allocations.try_reserve(nodes).map_err(|_| error())?;
+        self.allocate_level(dimensions, span)
+    }
+
+    fn allocate_level(&mut self, dimensions: &[usize], span: Span) -> Result<Value, RuntimeError> {
+        let length = dimensions.first().copied().unwrap_or(0);
+        let mut items = Vec::new();
+        items
+            .try_reserve_exact(length)
+            .map_err(|_| runtime_error_at(&span, "cannot allocate array"))?;
+        let bytes = items
+            .capacity()
+            .checked_mul(std::mem::size_of::<Value>())
+            .and_then(|bytes| bytes.checked_add(ARRAY_NODE_BYTES))
+            .ok_or_else(|| runtime_error_at(&span, "array size overflowed"))?;
+        if dimensions.len() <= 1 {
+            items.resize(length, Value::Uninitialized);
+        } else {
+            for _ in 0..length {
+                items.push(self.allocate_level(&dimensions[1..], span)?);
+            }
+        }
+        // Child allocations also count toward the total.
+        self.used = self
+            .used
+            .checked_add(bytes)
+            .filter(|bytes| *bytes <= self.limit)
+            .ok_or_else(|| runtime_error_at(&span, "array exceeds the memory limit"))?;
+        let values = Rc::new(RefCell::new(items));
+        self.allocations.push((Rc::downgrade(&values), bytes));
+        Ok(Value::Array(values))
+    }
 }
 
 pub(super) fn is_type_name(name: &str) -> bool {
@@ -206,6 +309,9 @@ pub(super) fn apply_binary(
             ));
         }
     };
+    if matches!(result, Value::Number(number) if !number.is_finite()) {
+        return Err(runtime_error_at(&span, "arithmetic result is not finite"));
+    }
     Ok(result)
 }
 
@@ -218,17 +324,27 @@ pub(super) fn value_is_a(
         Value::TypeName(name) | Value::Class(name) | Value::String(name) => name.to_lowercase(),
         _ => return false,
     };
+    let type_name = match type_name.as_str() {
+        "عدد" => "number",
+        "نص" => "string",
+        "منطقي" => "boolean",
+        "مصفوفة" => "array",
+        "قاموس" => "dictionary",
+        "كائن" => "object",
+        other => other,
+    };
     let actual = match value {
         Value::Number(number) if number.fract() == 0.0 => "integer",
-        Value::Number(_) => "number",
+        Value::Number(_) => "real",
         Value::String(_) => "string",
         Value::Boolean(_) => "boolean",
         Value::Array(_) => "array",
         Value::Dictionary(_) => "dictionary",
+        Value::Object(_) if type_name == "object" => return true,
         Value::Object(object) => {
             return class_is_a(
                 &object.borrow().class_name,
-                &type_name,
+                type_name,
                 classes,
                 &mut HashSet::new(),
             );
@@ -240,7 +356,7 @@ pub(super) fn value_is_a(
         Value::Uninitialized => "uninitialized",
     };
     actual == type_name
-        || (actual == "integer" && type_name == "number")
+        || (matches!(actual, "integer" | "real") && type_name == "number")
         || (actual == "string" && type_name == "text")
         || (actual == "boolean" && type_name == "bool")
 }
@@ -279,8 +395,11 @@ pub(super) fn validate_dictionary_key_inner(
         Value::Number(_) => Err("dictionary numeric keys must be integers".to_owned()),
         Value::Array(values) => {
             let identity = Rc::as_ptr(values) as usize;
+            if seen_arrays.len() >= 64 {
+                return Err("dictionary keys cannot exceed 64 nested arrays".to_owned());
+            }
             if !seen_arrays.insert(identity) {
-                return Ok(());
+                return Err("cyclic arrays cannot be dictionary keys".to_owned());
             }
             for element in values.borrow().iter() {
                 validate_dictionary_key_inner(element, seen_arrays)?;
@@ -295,11 +414,94 @@ pub(super) fn validate_dictionary_key_inner(
     }
 }
 
+// Containers retain shared identity, but a new edge must not make that identity cyclic.
+pub(super) fn would_create_cycle(value: &Value, target: &Value) -> Result<bool, String> {
+    fn identity(value: &Value) -> Option<usize> {
+        match value {
+            Value::Array(v) => Some(Rc::as_ptr(v) as usize),
+            Value::Dictionary(v) => Some(Rc::as_ptr(v) as usize),
+            Value::Object(v) => Some(Rc::as_ptr(v) as usize),
+            _ => None,
+        }
+    }
+    if identity(value).is_none() {
+        return Ok(false);
+    }
+    let Some(target) = identity(target) else {
+        return Ok(false);
+    };
+    let mut pending = vec![value.clone()];
+    let mut seen = HashSet::new();
+    while let Some(value) = pending.pop() {
+        let Some(id) = identity(&value) else { continue };
+        if id == target {
+            return Ok(true);
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        match value {
+            Value::Array(v) => pending.extend(
+                v.try_borrow()
+                    .map_err(|_| "array is already borrowed")?
+                    .iter()
+                    .cloned(),
+            ),
+            Value::Dictionary(v) => {
+                for (key, value) in v
+                    .try_borrow()
+                    .map_err(|_| "dictionary is already borrowed")?
+                    .iter()
+                {
+                    pending.push(key.clone());
+                    pending.push(value.clone());
+                }
+            }
+            Value::Object(v) => pending.extend(
+                v.try_borrow()
+                    .map_err(|_| "object is already borrowed")?
+                    .fields
+                    .values()
+                    .cloned(),
+            ),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn copy_dictionary_key(value: &Value) -> Result<Value, String> {
+    validate_dictionary_key(value)?;
+    fn copy(value: &Value) -> Value {
+        match value {
+            Value::Array(values) => Value::Array(Rc::new(RefCell::new(
+                values.borrow().iter().map(copy).collect(),
+            ))),
+            value => value.clone(),
+        }
+    }
+    Ok(copy(value))
+}
+
 pub(super) fn validate_graphics_arguments(
     command: &str,
     arguments: &[Value],
     span: Span,
 ) -> Result<(), RuntimeError> {
+    let required_coordinates = match command {
+        "draw_point" => 2,
+        "draw_line" | "draw_rectangle" => 4,
+        "draw_circle" => 3,
+        _ => return Ok(()),
+    };
+    for index in 0..required_coordinates {
+        if !matches!(arguments.get(index), Some(Value::Number(number)) if number.is_finite()) {
+            return Err(runtime_error_at(
+                &span,
+                "graphics coordinates must be finite numbers",
+            ));
+        }
+    }
     let (color_index, fill_index) = match command {
         "draw_point" => (Some(2), None),
         "draw_line" => (Some(4), None),
@@ -404,5 +606,40 @@ mod memory_tests {
         assert_eq!(take_last_characters(text, 2), "ã🙂");
         assert_eq!(take_last_characters(text, 0), "");
         assert_eq!(take_last_characters(text, 10), text);
+    }
+}
+
+#[cfg(test)]
+mod array_memory_tests {
+    use super::{ARRAY_NODE_BYTES, ArrayMemory, Span, Value};
+
+    #[test]
+    fn aliases_and_nested_rows_stay_charged_until_released() {
+        let slot = std::mem::size_of::<Value>();
+        let mut memory = ArrayMemory {
+            limit: 3 * ARRAY_NODE_BYTES + 6 * slot,
+            ..ArrayMemory::default()
+        };
+        let span = Span::default();
+        let root = memory.allocate(&[2, 2], span).unwrap();
+        let row = match &root {
+            Value::Array(values) => values.borrow()[0].clone(),
+            _ => unreachable!(),
+        };
+        let alias = row.clone();
+        drop(root);
+        drop(row);
+        assert!(memory.allocate(&[8], span).is_err());
+        drop(alias);
+        assert!(memory.allocate(&[8], span).is_ok());
+    }
+
+    #[test]
+    fn rejects_overflow_and_excessive_empty_rows() {
+        let mut memory = ArrayMemory::default();
+        let span = Span::default();
+        assert!(memory.allocate(&[usize::MAX, 2], span).is_err());
+        assert!(memory.allocate(&[1_000_000, 0], span).is_err());
+        assert!(memory.allocate(&[1; 17], span).is_err());
     }
 }

@@ -172,8 +172,10 @@ impl<H: Host> Interpreter<H> {
                 for branch in branches {
                     operations.push(match &branch.operation {
                         syntax::SelectOperation::Send { channel, value } => {
+                            let channel = self.evaluate(channel, frame)?;
+                            let channel = Value::Channel(Self::channel_id(channel, span)?);
                             ChannelOperation::Send {
-                                channel: self.evaluate(channel, frame)?,
+                                channel,
                                 value: value
                                     .as_ref()
                                     .map(|expr| self.evaluate(expr, frame))
@@ -181,8 +183,9 @@ impl<H: Host> Interpreter<H> {
                             }
                         }
                         syntax::SelectOperation::Receive { channel, .. } => {
+                            let channel = self.evaluate(channel, frame)?;
                             ChannelOperation::Receive {
-                                channel: self.evaluate(channel, frame)?,
+                                channel: Value::Channel(Self::channel_id(channel, span)?),
                             }
                         }
                     });
@@ -215,10 +218,17 @@ impl<H: Host> Interpreter<H> {
                         format!("undefined event procedure `{procedure}`"),
                     ));
                 }
-                self.host
-                    .register_event(event, procedure)
-                    .map_err(|error| runtime_error_at(&span, error))?;
-                self.event_handlers.insert(event.clone(), procedure.clone());
+                if let Some((_, handler, handler_span)) = self
+                    .pending_events
+                    .iter_mut()
+                    .find(|(name, _, _)| name == event)
+                {
+                    *handler = procedure.clone();
+                    *handler_span = span;
+                } else {
+                    self.pending_events
+                        .push((event.clone(), procedure.clone(), span));
+                }
             }
             S::Shared(name) => {
                 if !main {
@@ -321,9 +331,7 @@ impl<H: Host> Interpreter<H> {
                 } else {
                     value <= last
                 } {
-                    frame
-                        .locals
-                        .insert(variable.clone(), Value::Number(value as f64));
+                    self.assign_variable(variable, Value::Number(value as f64), frame)?;
                     self.tick(span)?;
                     match self.execute_block(body, frame, main)? {
                         Flow::Continue => {}
@@ -389,8 +397,15 @@ impl<H: Host> Interpreter<H> {
                         ),
                     ));
                 }
+                let request = LaunchRequest {
+                    procedure: name.clone(),
+                    arguments: values,
+                    span,
+                    run: Rc::clone(self.active_run.as_ref().expect("an active run is required")),
+                    turn: Rc::clone(&self.turn_valid),
+                };
                 self.host
-                    .launch(name, values)
+                    .schedule_launch(request)
                     .map_err(|error| runtime_error_at(&span, error))?;
             }
             _ => unreachable!("statement dispatched to the wrong execution handler"),
