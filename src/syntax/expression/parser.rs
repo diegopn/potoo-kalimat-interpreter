@@ -104,6 +104,14 @@ impl ExprParser {
                 TokenKind::Identifier(ref word) if word == "ولا" => BinaryOp::Nor,
                 _ => BinaryOp::Or,
             };
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Operator(op)) if op == "+" || op == "-")
+            {
+                return Err(vec![diagnostic(
+                    self.line,
+                    self.current_column(),
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                )]);
+            }
             let right = self.parse_and()?;
             left = binary(left, op, right);
         }
@@ -115,6 +123,14 @@ impl ExprParser {
             if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Identifier(word)) if matches!(word.to_lowercase().as_str(), "also" | "أيضا" | "أيضاً"))
             {
                 self.at += 1;
+            }
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Operator(op)) if op == "+" || op == "-")
+            {
+                return Err(vec![diagnostic(
+                    self.line,
+                    self.current_column(),
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                )]);
             }
             let right = self.parse_equality()?;
             left = binary(left, BinaryOp::And, right);
@@ -139,6 +155,14 @@ impl ExprParser {
             {
                 self.at += 1;
             }
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Operator(op)) if op == "+" || op == "-")
+            {
+                return Err(vec![diagnostic(
+                    self.line,
+                    self.current_column(),
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                )]);
+            }
             let right = self.parse_comparison()?;
             left = binary(left, op, right);
         }
@@ -161,6 +185,14 @@ impl ExprParser {
                 None
             };
             let Some(op) = op else { break };
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Operator(op)) if op == "+" || op == "-")
+            {
+                return Err(vec![diagnostic(
+                    self.line,
+                    self.current_column(),
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                )]);
+            }
             let right = self.parse_additive()?;
             left = binary(left, op, right);
         }
@@ -177,6 +209,14 @@ impl ExprParser {
                 None
             };
             let Some(op) = op else { break };
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Operator(op)) if op == "+" || op == "-")
+            {
+                return Err(vec![diagnostic(
+                    self.line,
+                    self.current_column(),
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                )]);
+            }
             let right = self.parse_multiplicative()?;
             left = binary(left, op, right);
         }
@@ -193,6 +233,14 @@ impl ExprParser {
                 None
             };
             let Some(op) = op else { break };
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Operator(op)) if op == "+" || op == "-")
+            {
+                return Err(vec![diagnostic(
+                    self.line,
+                    self.current_column(),
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                )]);
+            }
             let right = self.parse_unary()?;
             left = binary(left, op, right);
         }
