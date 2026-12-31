@@ -352,17 +352,14 @@ impl Parser {
         source: &SourceLine,
         span: Span,
     ) -> Result<Stmt, Vec<Diagnostic>> {
-        let words: Vec<_> = source.text.split_whitespace().collect();
-        if words.len() == 2
-            && matches!(
-                words[1].to_lowercase().as_str(),
-                "مشترك" | "مشتركة" | "shared"
-            )
+        let mut words = source.text.split_whitespace();
+        if let (Some(name), Some(kind), None) = (words.next(), words.next(), words.next())
+            && matches!(kind.to_lowercase().as_str(), "مشترك" | "مشتركة" | "shared")
         {
             self.at += 1;
             return Ok(Stmt {
                 span,
-                kind: StmtKind::Shared(words[0].to_owned()),
+                kind: StmtKind::Shared(name.to_owned()),
             });
         }
         if let Some(equals) = find_assignment(source.text.as_str()) {

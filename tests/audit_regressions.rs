@@ -238,3 +238,15 @@ fn arrays_retained_by_the_host_count_across_runs() {
     interpreter.host_mut().0.clear();
     interpreter.run(&program).unwrap();
 }
+
+#[test]
+fn temporary_receiver_remains_alive_until_the_method_returns() {
+    let error = execute(
+        "class Vessel\nhas value\nend\nreply Vessel self to f()\nself = 0\nx = array(1000000)\ny = array(1000000)\nreturn 7\nend\nfunc make()\nv = Vessel new\nvalue $ v = array(1000000)\nreturn v\nend\nprint (make()):f()",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("7:5: array exceeds the memory limit"),
+        "{error}"
+    );
+}

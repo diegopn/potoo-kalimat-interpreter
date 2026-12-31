@@ -31,8 +31,63 @@ pub(crate) struct ParsedProgram {
     pub procedures: HashMap<String, Procedure>,
     pub functions: HashMap<String, Procedure>,
     pub classes: HashMap<String, ClassDef>,
-    pub methods: Vec<MethodDef>,
+    pub methods: MethodTable,
     pub units: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MethodTable {
+    definitions: Vec<MethodDef>,
+    indices: Option<HashMap<String, HashMap<String, usize>>>,
+}
+
+impl MethodTable {
+    pub(crate) fn get(&self, class: &str, name: &str) -> Option<&MethodDef> {
+        if let Some(indices) = &self.indices {
+            let index = indices.get(class)?.get(name)?;
+            self.definitions.get(*index)
+        } else {
+            self.definitions
+                .iter()
+                .find(|method| method.class_name == class && method.name == name)
+        }
+    }
+
+    pub(crate) fn push(&mut self, method: MethodDef) {
+        // Small method tables are cheaper to scan than to index.
+        const INDEX_THRESHOLD: usize = 32;
+        if self.definitions.len() == INDEX_THRESHOLD && self.indices.is_none() {
+            let mut indices: HashMap<String, HashMap<String, usize>> = HashMap::new();
+            for (index, existing) in self.definitions.iter().enumerate() {
+                indices
+                    .entry(existing.class_name.clone())
+                    .or_default()
+                    .insert(existing.name.clone(), index);
+            }
+            self.indices = Some(indices);
+        }
+        if let Some(indices) = &mut self.indices {
+            indices
+                .entry(method.class_name.clone())
+                .or_default()
+                .insert(method.name.clone(), self.definitions.len());
+        }
+        self.definitions.push(method);
+    }
+
+    pub(crate) fn into_methods(self) -> Vec<MethodDef> {
+        self.definitions
+    }
+}
+
+impl ParsedProgram {
+    pub(crate) fn method(&self, class: &str, name: &str) -> Option<&MethodDef> {
+        self.methods.get(class, name)
+    }
+
+    pub(crate) fn push_method(&mut self, method: MethodDef) {
+        self.methods.push(method);
+    }
 }
 
 #[derive(Clone, Debug)]
