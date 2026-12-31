@@ -63,16 +63,14 @@ impl<H: Host> Interpreter<H> {
                     )));
                 }
             }
-            for method in unit.methods {
-                if parsed.methods.iter().any(|existing| {
-                    existing.class_name == method.class_name && existing.name == method.name
-                }) {
+            for method in unit.methods.into_methods() {
+                if parsed.method(&method.class_name, &method.name).is_some() {
                     return Err(runtime_error(format!(
                         "duplicate method `{}:{}` while loading unit `{file_name}`",
                         method.class_name, method.name
                     )));
                 }
-                parsed.methods.push(method);
+                parsed.push_method(method);
             }
             Arc::make_mut(&mut parsed.unit_globals)
                 .extend(std::mem::take(Arc::make_mut(&mut unit.unit_globals)));

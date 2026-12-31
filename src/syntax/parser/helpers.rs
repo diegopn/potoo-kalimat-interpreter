@@ -4,12 +4,12 @@ pub(super) fn insert_unique<T>(
     map: &mut HashMap<String, T>,
     name: String,
     value: T,
-    line: &SourceLine,
+    span: Span,
 ) -> Result<(), Vec<Diagnostic>> {
     if map.insert(name.clone(), value).is_some() {
         Err(vec![diagnostic(
-            line.number,
-            line.column,
+            span.line,
+            span.column,
             format!("duplicate definition `{name}`"),
         )])
     } else {
@@ -18,9 +18,8 @@ pub(super) fn insert_unique<T>(
 }
 
 pub(super) fn starts_any(source: &str, prefixes: &[&str]) -> bool {
-    prefixes
-        .iter()
-        .any(|prefix| source.starts_with(&prefix.to_lowercase()))
+    // Both source and the command literals are already lowercase.
+    prefixes.iter().any(|prefix| source.starts_with(prefix))
 }
 
 pub(super) fn matches_word(source: &str, words: &[&str]) -> bool {

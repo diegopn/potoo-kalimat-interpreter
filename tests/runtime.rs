@@ -191,3 +191,75 @@ fn arabic_commas_and_comments_are_accepted_outside_strings() {
     interpreter.run(&program).unwrap();
     assert_eq!(interpreter.host().output, ["a،b 10\n"]);
 }
+
+#[test]
+fn method_lookup_preserves_class_identity_and_inheritance() {
+    let program = parse(
+        "class A\nreplies to f(x)\nend\n\
+         class B\nbuilt on A\nend\n\
+         class C\nreplies to f(x)\nend\n\
+         reply A self to f(x)\nreturn x + 1\nend\n\
+         reply C self to f(x)\nreturn x + 2\nend\n\
+         b = B new\nc = C new\nprint b:f(3)\nprint c:f(3)\n",
+    )
+    .unwrap();
+    let mut interpreter = Interpreter::new(CaptureHost::default());
+    interpreter.run(&program).unwrap();
+    assert_eq!(interpreter.host().output, ["4\n", "5\n"]);
+}
+
+#[test]
+fn imported_methods_are_indexed_and_duplicates_are_rejected() {
+    let program = parse("using \"classes.kalimat\"\na = A new\nprint a:f(3)\n").unwrap();
+    let mut host = CaptureHost::default();
+    host.units.insert(
+        "classes.kalimat".into(),
+        "class A\nreplies to f(x)\nend\nreply A self to f(x)\nreturn x + 2\nend\n".into(),
+    );
+    let mut interpreter = Interpreter::new(host);
+    interpreter.run(&program).unwrap();
+    assert_eq!(interpreter.host().output, ["5\n"]);
+
+    let duplicate = parse(
+        "using \"methods.kalimat\"\nclass A\nreplies to f(x)\nend\nreply A self to f(x)\nreturn x\nend\n",
+    )
+    .unwrap();
+    interpreter.host_mut().units.insert(
+        "methods.kalimat".into(),
+        "reply A self to f(x)\nreturn x + 1\nend\n".into(),
+    );
+    let error = interpreter.run(&duplicate).unwrap_err().to_string();
+    assert!(error.contains("duplicate method `A:f`"), "{error}");
+}
+
+#[test]
+fn large_method_tables_preserve_inherited_lookup_and_import_checks() {
+    use std::fmt::Write as _;
+
+    let mut source = String::from("using \"duplicate.kalimat\"\nclass A\n");
+    for index in 0..40 {
+        writeln!(source, "replies to f{index}(x)").unwrap();
+    }
+    source.push_str("end\nclass B\nbuilt on A\nend\n");
+    for index in 0..40 {
+        writeln!(
+            source,
+            "reply A self to f{index}(x)\nreturn x + {index}\nend"
+        )
+        .unwrap();
+    }
+    source.push_str("b = B new\nprint b:f39(2)\n");
+    let program = parse(&source).unwrap();
+    let mut host = CaptureHost::default();
+    host.units.insert("duplicate.kalimat".into(), String::new());
+    let mut interpreter = Interpreter::new(host);
+    interpreter.run(&program).unwrap();
+    assert_eq!(interpreter.host().output, ["41\n"]);
+
+    interpreter.host_mut().units.insert(
+        "duplicate.kalimat".into(),
+        "reply A self to f39(x)\nreturn x\nend\n".into(),
+    );
+    let error = interpreter.run(&program).unwrap_err().to_string();
+    assert!(error.contains("duplicate method `A:f39`"), "{error}");
+}

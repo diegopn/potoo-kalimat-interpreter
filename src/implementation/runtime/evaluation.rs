@@ -205,7 +205,7 @@ impl<H: Host> Interpreter<H> {
     ) -> Result<Value, RuntimeError> {
         if let Value::Object(object) = &receiver {
             let class_name = object.borrow().class_name.clone();
-            if let Some(method) = self.find_method(&class_name, name).cloned() {
+            if let Some(method) = self.find_method(&class_name, name) {
                 if let Some(signature) = self.find_method_signature(&class_name, name)
                     && (signature.parameters.len() != method.parameters.len()
                         || signature.returns_value != method.returns_value)
@@ -225,6 +225,11 @@ impl<H: Host> Interpreter<H> {
                         ),
                     ));
                 }
+                let receiver_name = method.receiver.clone();
+                let parameters = Arc::clone(&method.parameters);
+                let body = Arc::clone(&method.body);
+                let returns_value = method.returns_value;
+                let method_span = method.span;
                 self.depth += 1;
                 if self.depth > MAX_CALL_DEPTH {
                     self.depth -= 1;
@@ -232,15 +237,13 @@ impl<H: Host> Interpreter<H> {
                 }
                 let result = (|| {
                     let mut method_frame = Frame::default();
-                    method_frame
-                        .locals
-                        .insert(method.receiver.clone(), receiver.clone());
-                    for (parameter, value) in method.parameters.iter().zip(arguments) {
+                    method_frame.locals.insert(receiver_name, receiver.clone());
+                    for (parameter, value) in parameters.iter().zip(arguments) {
                         method_frame.locals.insert(parameter.clone(), value);
                     }
-                    match self.execute_block(&method.body, &mut method_frame, false)? {
+                    match self.execute_block(&body, &mut method_frame, false)? {
                         Flow::Return(value, return_span) => {
-                            if method.returns_value {
+                            if returns_value {
                                 value.ok_or_else(|| {
                                     runtime_error_at(&return_span, "method returned no value")
                                 })
@@ -248,13 +251,13 @@ impl<H: Host> Interpreter<H> {
                                 Ok(Value::Uninitialized)
                             }
                         }
-                        Flow::Continue if method.returns_value => Err(runtime_error_at(
-                            &method.span,
+                        Flow::Continue if returns_value => Err(runtime_error_at(
+                            &method_span,
                             format!("method `{name}` did not return a value"),
                         )),
                         Flow::Continue => Ok(Value::Uninitialized),
                         Flow::TailCall(tail, values, tail_span) => self
-                            .invoke(&tail, values, tail_span, method.returns_value)
+                            .invoke(&tail, values, tail_span, returns_value)
                             .map(|value| value.unwrap_or(Value::Uninitialized)),
                         Flow::Goto(label, goto_span) => Err(runtime_error_at(
                             &goto_span,

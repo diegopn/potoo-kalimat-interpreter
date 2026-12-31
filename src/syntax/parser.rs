@@ -58,7 +58,7 @@ struct Parser {
     procedures: HashMap<String, Procedure>,
     functions: HashMap<String, Procedure>,
     classes: HashMap<String, ClassDef>,
-    methods: Vec<MethodDef>,
+    methods: MethodTable,
     units: Vec<String>,
     unit_globals: Vec<Stmt>,
     in_unit: bool,
@@ -89,7 +89,7 @@ impl Parser {
             procedures: HashMap::new(),
             functions: HashMap::new(),
             classes: HashMap::new(),
-            methods: Vec::new(),
+            methods: MethodTable::default(),
             units: Vec::new(),
             unit_globals: Vec::new(),
             in_unit: false,
@@ -97,36 +97,35 @@ impl Parser {
     }
 
     fn parse_program(mut self) -> Result<ParsedProgram, Vec<Diagnostic>> {
-        while let Some(line) = self.current().cloned() {
+        while let Some(line) = self.current() {
+            let span = Self::line_span(line);
             let lower = line.text.to_lowercase();
             if starts_any(&lower, &["إجراء ", "proc "]) {
                 let (name, procedure) = self.parse_procedure(false)?;
                 if self.functions.contains_key(&name) {
                     return Err(vec![diagnostic(
-                        line.number,
-                        line.column,
+                        span.line,
+                        span.column,
                         format!("duplicate definition `{name}`"),
                     )]);
                 }
-                insert_unique(&mut self.procedures, name, procedure, &line)?;
+                insert_unique(&mut self.procedures, name, procedure, span)?;
             } else if starts_any(&lower, &["دالة ", "func "]) {
                 let (name, function) = self.parse_procedure(true)?;
                 if self.procedures.contains_key(&name) {
                     return Err(vec![diagnostic(
-                        line.number,
-                        line.column,
+                        span.line,
+                        span.column,
                         format!("duplicate definition `{name}`"),
                     )]);
                 }
-                insert_unique(&mut self.functions, name, function, &line)?;
+                insert_unique(&mut self.functions, name, function, span)?;
             } else if starts_any(&lower, &["فصيلة ", "class "]) {
                 let (name, class) = self.parse_class()?;
-                insert_unique(&mut self.classes, name, class, &line)?;
+                insert_unique(&mut self.classes, name, class, span)?;
             } else if starts_any(&lower, &["استجابة ", "رد ", "response ", "reply "]) {
                 let method = self.parse_method()?;
-                if self.methods.iter().any(|existing| {
-                    existing.class_name == method.class_name && existing.name == method.name
-                }) {
+                if self.methods.get(&method.class_name, &method.name).is_some() {
                     return Err(vec![diagnostic(
                         method.span.line,
                         method.span.column,
